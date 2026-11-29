@@ -94,22 +94,22 @@ if [ -n "$git_branch" ]; then
   [ "$git_modified" -gt 0 ] && line1="$line1 ${yellow}~${git_modified}${reset}"
 fi
 
-# Line 2, what is running: model effort [nono]
+# Line 2, what is running: model effort context-bar [nono]
 line2=""
 [ -n "$model" ] && line2="🤖 $model"
 [ -n "$effort" ] && line2="${line2:+$line2$sep}$effort"
-$in_nono && line2="${line2:+$line2$sep}${bold_green}🛡️ nono${reset}"
-
-# Line 3, what it costs: context bar, cost, time, rate limits
-line3=""
 if [ -n "$used" ]; then
   pct=$(printf '%.0f' "$used")
   filled=$((pct / 10)); [ "$filled" -gt 10 ] && filled=10
   bar=""
   [ "$filled" -gt 0 ] && printf -v fill "%${filled}s" && bar="${fill// /▓}"
   [ "$filled" -lt 10 ] && printf -v pad "%$((10 - filled))s" && bar="${bar}${pad// /░}"
-  line3="$(pct_color "$used")${bar} ${pct}%${reset}"
+  line2="${line2:+$line2$sep}$(pct_color "$used")${bar} ${pct}%${reset}"
 fi
+$in_nono && line2="${line2:+$line2$sep}${bold_green}🛡️ nono${reset}"
+
+# Line 3, what it costs: cost, time, rate limits
+line3=""
 [ -n "$cost" ] && line3="${line3:+$line3$sep}${yellow}💰 $(printf '$%.2f' "$cost")${reset}"
 if [ -n "$duration_ms" ]; then
   secs=$((${duration_ms%.*} / 1000))
