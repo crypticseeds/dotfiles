@@ -4,8 +4,6 @@ input=$(cat)
 
 cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // empty')
 model=$(echo "$input" | jq -r '.model.display_name // empty')
-# Custom (--name, /rename) or auto-generated session title; absent for default names
-session_name=$(echo "$input" | jq -r '.session_name // empty')
 # Reasoning effort; absent when the model does not support it
 effort=$(echo "$input" | jq -r '.effort.level // empty')
 case "$effort" in
@@ -83,10 +81,8 @@ pct_color() {
 
 sep=" · "
 
-# Line 1, where: os [session] folder branch +staged ~modified
-line1="${bold_yellow}${os_icon}${reset}"
-[ -n "$session_name" ] && line1="$line1 🏷️ ${session_name}${sep}"
-[ -z "$session_name" ] && line1="$line1 "
+# Line 1, where: os folder branch +staged ~modified
+line1="${bold_yellow}${os_icon}${reset} "
 line1="${line1}📁 ${cyan}${short_cwd}${reset}"
 if [ -n "$git_branch" ]; then
   line1="${line1}${sep}${purple}${branch_icon} ${git_branch}${reset}"
