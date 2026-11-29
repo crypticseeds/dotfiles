@@ -21,3 +21,17 @@ agents/.agents/skills/setting-up-cloudwatch-observability/
 agents/.agents/skills/signing-in-to-aws/
 # Python bytecode cache, written whenever a script here is imported (tests, agents)
 __pycache__/
+# The agent sandbox masks these with /dev/null (character devices, not files or folders,
+# so `.idea/` above does not match), and git inside the sandbox lists them as untracked.
+/.bash_profile
+/.bashrc
+/.gitconfig
+/.gitmodules
+/.idea
+/.mcp.json
+/.profile
+/.ripgreprc
+/.vscode
+/.zprofile
+/.zshrc
+/.claude/
