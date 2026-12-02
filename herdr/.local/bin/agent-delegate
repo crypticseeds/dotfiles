@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Pi resource sampling and admission for Herdr delegation."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+INTERVAL = 15
+STATE = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "agent-delegate"
+
+
+def placement(samples, now):
+    def sustained(field, threshold, seconds):
+        end = now
+        for stamp, cpu, ram in reversed(samples):
+            if end - stamp > INTERVAL * 2 or stamp > end or (cpu, ram)[field] < threshold:
+                break
+            if now - stamp > seconds:
+                return True
+            end = stamp
+        return False
+
+    return sustained(1, 70, 180), sustained(0, 80, 300) or sustained(1, 80, 300)
+
+
+def memory():
+    values = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+    return 100 * (1 - int(values["MemAvailable"].split()[0]) / int(values["MemTotal"].split()[0]))
+
+
+def cpu_ticks():
+    with open("/proc/stat") as stream:
+        ticks = list(map(int, stream.readline().split()[1:9]))
+    return sum(ticks), ticks[3] + ticks[4]
+
+
+def sample():
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    samples = []
+    total, idle = cpu_ticks()
+    while True:
+        time.sleep(INTERVAL)
+        new_total, new_idle = cpu_ticks()
+        now = time.monotonic()
+        if new_total > total:
+            samples = [row for row in samples if now - row[0] <= 360]
+            samples.append((now, 100 * (1 - (new_idle - idle) / (new_total - total)), memory()))
+            tmp = STATE / "samples.tmp"
+            tmp.write_text(json.dumps(samples))
+            tmp.replace(STATE / "samples.json")
+        total, idle = new_total, new_idle
+
+
+def hc(*args):
+    return subprocess.run(["hc", *args], capture_output=True, text=True, timeout=20)
+
+
+def resources():
+    result = hc("exec", "--on", "agents-box", "--timeout", "5", "sh", "-ec",
+                "head -n1 /proc/stat; sleep 1; head -n1 /proc/stat; "
+                "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; getconf _NPROCESSORS_ONLN")
+    if result.returncode:
+        raise SystemExit("Unable to read resources from agents-box")
+    first, last, total_ram, available_ram, cores = result.stdout.splitlines()
+    before, after = (list(map(int, row.split()[1:9])) for row in (first, last))
+    elapsed = sum(after) - sum(before)
+    idle = sum(after[3:5]) - sum(before[3:5])
+    available = int(available_ram.split()[1])
+    print(json.dumps({"host": "agents-box", "online_cpus": int(cores),
+                      "cpu_busy_pct": round(100 * (elapsed - idle) / elapsed, 1),
+                      "memory_available_mib": round(available / 1024),
+                      "memory_used_pct": round(100 * (1 - available / int(total_ram.split()[1])), 1)}))
+
+
+def worker_model(args, remote):
+    if args.harness is not None or args.provider != "openai":
+        return args.model
+    model = args.model.removeprefix("magpie/").removeprefix("pi/").removeprefix("codex/")
+    return f"magpie/{'pi/' if remote else ''}codex/{model}"
+
+def worker(args, remote):
+    harness = args.harness or {"anthropic": "claude", "openai": "opencode"}[args.provider]
+    prompt = args.task
+    if remote:
+        prompt += "\nOn agents-box, run only focused unit tests for your own changes. The parent or CI runs the full suite."
+    model = worker_model(args, remote)
+    if harness == "opencode":
+        native = [harness, "run", "--standalone", "--model", model, "--", prompt]
+    else:
+        native = [harness, "--model", model, "--", prompt]
+    launch = ["agent-env"] if remote else ["agent-launch", "--subagent"]
+    if harness == "opencode" and not remote:
+        launch.append("--standalone")
+        native.remove("--standalone")
+    return [*launch, *native]
+
+
+def admit(args):
+    parent = hc("get", args.parent, "--json")
+    if parent.returncode or json.loads(parent.stdout)["state"] != "live":
+        raise SystemExit("Parent terminal is no longer live")
+    try:
+        samples = json.loads((STATE / "samples.json").read_text())
+    except FileNotFoundError:
+        return "Waiting for Pi resource samples"
+    now = time.monotonic()
+    if not samples or not 0 <= now - samples[-1][0] <= INTERVAL * 2:
+        return "Waiting for fresh Pi resource samples"
+    remote_first, pi_blocked = placement(samples, now)
+    remote = False
+    remote_cwd = args.box_cwd or args.cwd
+    if not args.pi_only and (remote_first or pi_blocked):
+        remote = hc("exec", "--on", "agents-box", "--timeout", "5", "test", "-d", remote_cwd).returncode == 0
+    if not remote and pi_blocked:
+        return "Queued: Pi is above its sustained limit and agents-box is unavailable or excluded"
+    options = ["--on", "agents-box"] if remote else []
+    result = hc("run", "--json", "--bg", "--name",
+                args.name, "--cwd", remote_cwd if remote else args.cwd,
+                *options, "--", *worker(args, remote))
+    if result.returncode:
+        raise SystemExit(result.stderr or result.stdout)
+    print(result.stdout, end="", flush=True)
+    return None, json.loads(result.stdout)["address"]
+
+
+def main():
+    if os.uname().nodename.split(".")[0] != "agents-pi":
+        raise SystemExit("Run agent-delegate on agents-pi")
+    if os.sys.argv[1:] == ["sample"]:
+        sample()
+        return
+    if os.sys.argv[1:] == ["resources"]:
+        resources()
+        return
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--cwd", required=True)
+    parser.add_argument("--box-cwd")
+    parser.add_argument("--pi-only", action="store_true", help="Keep this request queued for the Pi")
+    parser.add_argument("--provider", choices=("anthropic", "openai"), required=True)
+    parser.add_argument("--harness", choices=("claude", "opencode", "omp", "codex"))
+    parser.add_argument("--model", required=True)
+    parser.add_argument("task")
+    args = parser.parse_args()
+    args.parent = os.environ.get("HC_TERMINAL_ID")
+    if not args.parent:
+        parser.error("run inside the parent Herdr terminal")
+    # The queue owns the worker and stays live until that worker exits.
+    queued = os.environ.get("AGENT_DELEGATE_PARENT")
+    if not queued:
+        os.execvp("hc", ["hc", "run", "--bg", "--parent", args.parent, "--name", f"queue-{args.name}",
+                         "--", "env", f"AGENT_DELEGATE_PARENT={args.parent}", "python3", __file__, *os.sys.argv[1:]])
+    args.parent = queued
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    previous = None
+    with (STATE / "admission.lock").open("a") as lock:
+        while True:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                status = admit(args)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            if isinstance(status, tuple):
+                _, child = status
+                break
+            # A deferred request needs fresh operator-side capacity approval for offload.
+            args.pi_only = True
+            if status != previous:
+                print(status, flush=True)
+                previous = status
+            time.sleep(INTERVAL)
+    while True:
+        result = hc("wait", "--timeout", "15", "--json", child)
+        if result.returncode:
+            raise SystemExit(result.stderr or result.stdout)
+        outcome = json.loads(result.stdout)
+        if outcome["ended"]:
+            raise SystemExit(outcome.get("exit_code") or 0)
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()

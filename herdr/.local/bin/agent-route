@@ -156,6 +156,15 @@ def host():
 def rules():
     name = host()
     text = run_mux("--rules", name).strip() if name != "none" else ""
+    if name == "herdr-app" and os.uname().nodename.split(".")[0] == "agents-pi":
+        text += ("\nFor agent delegation, load the pi-box-delegation skill and use "
+                 "agent-delegate for all agent workers on the Pi. Use normal hc routing for other jobs.")
+        skill = os.path.expanduser("~/.agents/skills/pi-box-delegation/SKILL.md")
+        try:
+            with open(skill, encoding="utf-8") as stream:
+                text += "\n\n" + stream.read().strip()
+        except (OSError, UnicodeError):
+            pass
     return (text + "\n\n" + STACK_RULE).strip()
 
 
@@ -305,6 +314,8 @@ def cmd_check(neutral):
             name = host()
             if t in BASH_TOOLS and any(tool_input.get(k) is True for k in BACKGROUND_KEYS) or t in DELEGATION_TOOLS:
                 reason = route(tool, tool_input, cwd, name)
+                if t in DELEGATION_TOOLS and name == "herdr-app" and os.uname().nodename.split(".")[0] == "agents-pi":
+                    reason = "Load the pi-box-delegation skill and delegate through agent-delegate so the worker follows host load limits and stays visible under its parent."
             if not reason and name == "herdr-app":
                 reason = worktree_reason(t, tool_input, cwd)
     except Exception:

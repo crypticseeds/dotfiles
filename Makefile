@@ -53,6 +53,7 @@ linux: pull
 	$(STOW) agents
 	$(STOW) $(COMMON)
 	$(STOW) --no-folding $(LINUXONLY) $(TOOLS)
+	$(MAKE) agent-delegate-service
 	$(MAKE) agents-sync || printf 'WARN: agents-sync reported errors (see above); rerun make agents-sync\n'
 	$(MAKE) doctor
 
@@ -78,6 +79,7 @@ restow-mac: pull
 restow-linux: pull
 	$(STOW) -R agents $(COMMON)
 	$(STOW) -R --no-folding $(LINUXONLY) $(TOOLS)
+	$(MAKE) agent-delegate-service
 	$(MAKE) agents-sync || printf 'WARN: agents-sync reported errors (see above); rerun make agents-sync\n'
 	@$(reload-hint)
 
@@ -127,6 +129,13 @@ opencode-service:
 	systemctl --user daemon-reload
 	systemctl --user enable --now opencode.service
 	@systemctl --user is-active opencode.service
+
+.PHONY: agent-delegate-service
+agent-delegate-service:
+	@if [ "$$(hostname -s)" = agents-pi ]; then \
+		systemctl --user daemon-reload && \
+		systemctl --user enable --now agent-delegate.service; \
+	fi
 
 # Working environment on any machine: shell + Neovim with every dependency
 # they need to function. `make setup` is the one-command version.
