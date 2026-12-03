@@ -81,8 +81,9 @@ pct_color() {
 
 sep=" · "
 
-# Line 1, where: os folder branch +staged ~modified
-line1="${bold_yellow}${os_icon}${reset} "
+# Line 1, where: os hostname folder branch +staged ~modified
+host="${HOSTNAME:-$(hostname)}"; host="${host%%.*}"
+line1="${bold_yellow}${os_icon} ${host}${reset}${sep}"
 line1="${line1}📁 ${cyan}${short_cwd}${reset}"
 if [ -n "$git_branch" ]; then
   line1="${line1}${sep}${purple}${branch_icon} ${git_branch}${reset}"
