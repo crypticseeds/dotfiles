@@ -544,6 +544,12 @@ def check_segment(t, cwd, outside=False):
         if any(rx.fullmatch(line) for rx in SECRET_PRINT_RX):
             deny("`%s` prints secrets (hc run starts it outside every sandbox)" % line)
     check_protected_writes(tool, args, cwd)
+    # excluded too, but with no argument rules: PATH= and friends could still swap what runs outside the sandbox
+    if tool in ("hc", "herdr", "agent-clean"):
+        steer = [e for e in env if not (ENV_OK.fullmatch(e) or e.startswith("HC_SESSION="))]
+        if steer:
+            deny("%s= prefix on %s: it runs outside the sandbox, so it takes the environment as it is"
+                 % (steer[0].split("=")[0], tool))
     if tool == "hc" and args[:1] == ["run"]:
         check_hc_run(args[1:], cwd)
     if tool == "rm" or (tool not in OUTSIDE and "rm" in args):

@@ -1749,6 +1749,12 @@ def check():
                         ("XDG_RUNTIME_DIR=/tmp/x agent-delegate resources", True), ("agent-delegate resources", False)):
         expect("[agent-host guard, agent-delegate] %s" % cmd, denied,
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    for cmd, denied in (("PATH=/tmp/x hc ls", True), ("LD_PRELOAD=/tmp/x.so herdr pane list", True),
+                        ("BASH_ENV=/tmp/x agent-clean", True), ("HC_SOCKET=/tmp/x.sock hc ls", True),
+                        ("HC_SESSION=test hc ls", False), ("hc ls", False), ("agent-clean --caches", False),
+                        ("hc run --bg --name t -- env FOO=1 make build", False)):
+        expect("[agent-host guard, env prefix] %s" % cmd, denied,
+               hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
     # ~, $HOME and ${HOME} spellings run in --selftest (fake home); here the symlink fixtures
     for cmd in ("hc run -- cat values.yaml", "hc run --bg -- python3 values.yaml", "hc run -- bash -c 'cat values.yaml'",
                 "hc run 'cat values.yaml'"):
