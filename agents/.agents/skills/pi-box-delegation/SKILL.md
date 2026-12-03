@@ -13,7 +13,7 @@ agent-delegate --name review --cwd /home/ai/REPOS/project \
   'Review the specified change. Report findings to the parent.'
 ```
 
-Specify the existing checkout or isolated worktree on each host. Use separate worktrees for parallel writers. Keep workers visible under the parent and pass scope, write boundaries, acceptance checks, and reporting instructions in the brief. Use the queue terminal output to find the worker address, then use `hc wait` and `hc read`. The queue retries automatically and ends with the parent.
+Run `agent-delegate` as an ordinary command of your own: it starts its own visible queue terminal and returns at once, so do not wrap it in `hc run` or a wait loop. Specify the existing checkout or isolated worktree on each host. Use separate worktrees for parallel writers. Keep workers visible under the parent and pass scope, write boundaries, acceptance checks, and reporting instructions in the brief. Use the queue terminal output to find the worker address, then use `hc wait` and `hc read`. The queue retries automatically and ends with the parent.
 
 Before delegating, run `agent-delegate resources` for agents-box's current CPU use, available RAM and online cores. Consider those measurements, active work, and the new worker's expected load. Use `--pi-only` if the box lacks headroom. If the Pi is also over its limit, this request waits for the Pi. For any later offload, check the box again first.
 If a request is deferred, it keeps waiting for the Pi. To offload it later, recheck box resources, cancel the pending queue terminal and submit a new request.
