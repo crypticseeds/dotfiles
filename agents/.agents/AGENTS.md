@@ -10,6 +10,8 @@ Applies whenever `agent-mux` prints `herdr-app` (Herdr Core) or `herdr` (the Her
 - Your harness enforces this. It injects the rules at session start, resume and compaction, and refuses the Agent/Task/Workflow tool, `task`, and background shell calls, with the exact command to run instead: `hc run --bg --name <slug> --cwd <dir> -- <cmd>` in herdr-app, `herdr agent start` / `herdr pane run` in herdr. Run that command; do not retry the refused call or ask the user to repeat the rule.
 - Outside both (`agent-mux` prints `none`) nothing changes: use the normal task tool.
 
+On `agents-pi`, when `agent-mux` reports `herdr-app`, load the `pi-box-delegation` skill before delegating and launch the worker with `agent-delegate`. Check the box with `agent-delegate resources`. If it lacks headroom, pass `--pi-only` to queue for the Pi subject to its load limits. This applies to new and resumed OpenCode sessions. Use normal Herdr routing for jobs that are not agents.
+
 ## Think before coding
 
 Don't assume. Don't hide confusion.

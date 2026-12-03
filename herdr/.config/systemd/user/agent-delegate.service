@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample Pi resource usage for agent delegation
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/agent-delegate sample
+Restart=on-failure
+RuntimeDirectory=agent-delegate
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=default.target
