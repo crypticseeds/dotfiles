@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "name": "agent-job",
+    "version": "0.1.0",
+    "description": "A job an agent starts through agent-brokerd (tests, builds, dev servers): its folder and the build caches, no secrets, no unix sockets, no credentials. Standalone (no agent-base) and installed root-owned, so no agent can loosen it. Generated from agent-base by generate.py."
+  },
+  "extends": "default",
+  "workdir": {
+    "access": "readwrite"
+  },
+  "linux": {
+    "af_unix_mediation": "pathname"
+  },
+  "filesystem": {
+    "allow": [
+      "~/.cache/uv",
+      "~/.cache/pnpm",
+      "~/.local/share/pnpm",
+      "~/.cache/pre-commit",
+      "~/.coderabbit/reviews",
+      "~/.coderabbit/logs",
+      "~/.cache/agent-usage",
+      "~/go/pkg",
+      "~/.cache/go-build"
+    ],
+    "deny": [
+      "~/.doppler",
+      "~/.config/magpie",
+      "~/.config/gh",
+      "~/.pypirc",
+      "~/.psql_history",
+      "~/.mysql_history",
+      "~/.mozilla",
+      "~/.thunderbird",
+      "~/.config/Bitwarden",
+      "~/.config/Signal",
+      "~/.local/share/TelegramDesktop",
+      "/etc/rancher",
+      "/var/lib/rancher/k3s/server/token",
+      "/var/lib/rancher/k3s/server/node-token",
+      "/var/lib/rancher/k3s/server/tls"
+    ]
+  },
+  "environment": {
+    "deny_vars": [
+      "DOPPLER_TOKEN",
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "SSH_AUTH_SOCK"
+    ],
+    "set_vars": {
+      "AGENT_SANDBOX": "nono"
+    }
+  },
+  "security": {
+    "capability_elevation": false
+  }
+}

@@ -1,0 +1,347 @@
+#!/usr/bin/python3 -I
+"""agent-brokerd: Herdr Core for agents, without a way out of the sandbox (docs/specs/agent-broker.md).
+
+A user service. It alone talks to the Core socket on agents' behalf; agents reach it through `agent-hc` (root-owned:
+an excluded command for Claude, a single socket grant under nono). It does a fixed set of things, for the terminal it
+finds the caller in, and only to that terminal's own children:
+
+  whoami                          the caller's terminal
+  ls | templates                  its children (all of them, finished too) | Core's templates
+  get|read|wait|interrupt|kill|rm|keys <t> [hc args]   one of its own children (wait --children: its own)
+  send <t> <text>                 to its own children, or up to its parents (reports)
+  job [--name N] [--cwd D] [--bg] [--timeout S] [--on agents-box] -- <cmd>
+                                  a test suite, build or server: sandboxed (nono, agent-job profile) on this machine;
+                                  as is on agents-box, a worker node the owner chose to leave unsandboxed
+  exec -- <cmd> | file read|write|edit <path> [...]   on agents-box
+  approved [--name N] [--cwd D] [--bg] [--timeout S] -- <cmd>
+                                  a program on the approved list, outside the sandbox, after the agent guard's checks
+  delegate <agent-delegate args>  start a worker (agent-delegate's queue and placement)
+
+Who is asking comes from the kernel (SO_PEERCRED), never from the request: the caller's process ancestry up to the
+root process of a live Core terminal, confirmed by Core. Every refusal says what to do instead.
+"""
+import json
+import os
+import pwd
+import shlex
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import threading
+
+HOME = pwd.getpwuid(os.getuid()).pw_dir
+HC = HOME + "/.local/bin/hc"
+NONO = HOME + "/.local/bin/nono"
+SOCKET = "/run/user/%d/agent-broker.sock" % os.getuid()
+JOB_PROFILE = "/etc/agent-broker/agent-job.json"
+DELEGATE = "/usr/local/lib/agent-broker/agent-delegate"
+GUARD_DIR = "/usr/local/lib/agent-guard"
+BOX = "agents-box"
+# Where a job or a worker may write: the repo roots, worktrees, notes and OSS checkouts, and the caller's own repo.
+WORK_ROOTS = [HOME + "/REPOS", HOME + "/.herdr/worktrees", HOME + "/notes", HOME + "/oss"]
+# Started as a job, these would be an agent outside agent-delegate's limits.
+AGENT_PROGRAMS = {"claude", "opencode", "omp", "codex", "pi", "agent-launch", "agent-env", "agent-delegate",
+                  "agent-hc", "hc", "herdr", "herdr-core", "nono"}
+# Run outside the sandbox through `approved`, each after the guard's own checks for it (docker: container
+# lifecycle with no host mounts outside the repo, no privileged or host-namespace flags; gh, modal, doppler,
+# coderabbit: the agent-host rules). Owner decision 2026-12-03.
+APPROVED = {"docker", "podman", "coderabbit", "gh", "modal", "doppler"}
+VERBS = {"get", "read", "wait", "interrupt", "kill", "rm", "keys", "send"}
+LOCK = threading.Lock()
+
+
+class Refused(Exception):
+    pass
+
+
+def hc(*args, timeout=None, stdin=None):
+    try:
+        return subprocess.run([HC, *args], capture_output=True, text=True, timeout=timeout, input=stdin)
+    except subprocess.TimeoutExpired:
+        raise Refused("hc %s took too long" % args[0])
+
+
+def hc_json(*args):
+    r = hc(*args, "--json", timeout=30)
+    if r.returncode:
+        return None
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return None
+
+
+# ---- who is asking -------------------------------------------------------------------------------------------
+
+def parent_pid(pid):
+    with open("/proc/%d/stat" % pid) as f:
+        return int(f.read().rsplit(")", 1)[1].split()[1])
+
+
+def terminal_id(pid):
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
+        return env.get(b"HC_TERMINAL_ID", b"").decode() or None
+    except OSError:
+        return None
+
+
+def caller_of(conn):
+    pid, uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != os.getuid():
+        raise Refused("only this user's agents may ask")
+    for _ in range(64):
+        if pid <= 1:
+            break
+        tid = terminal_id(pid)
+        if tid:
+            info = hc_json("get", tid)
+            # The variable alone proves nothing (anyone can set it): the process must BE that terminal's root.
+            if info and info.get("pid") == pid and info.get("state") == "live":
+                return info
+        try:
+            pid = parent_pid(pid)
+        except (OSError, ValueError, IndexError):
+            break
+    raise Refused("agent-hc works only from inside a Herdr Core terminal")
+
+
+# ---- whose terminal is it ------------------------------------------------------------------------------------
+
+def terminals():
+    data = hc_json("ls", "--all") or {}
+    return data.get("terminals", [])
+
+
+def family(me):
+    """The caller's descendants and ancestors, by address (Core records every terminal's parent)."""
+    rows = terminals()
+    parent = {t["address"]: t.get("parent") for t in rows}
+    kids = {}
+    for addr, p in parent.items():
+        if p:
+            kids.setdefault(p, []).append(addr)
+    down, todo = set(), [me]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in down:
+                down.add(k)
+                todo.append(k)
+    up, cur = set(), parent.get(me)
+    while cur and cur not in up:
+        up.add(cur)
+        cur = parent.get(cur)
+    return down, up, rows
+
+
+def resolve(target):
+    info = hc_json("get", target)
+    if not info:
+        raise Refused("no terminal %s" % target)
+    return info["address"]
+
+
+# ---- where may it run ----------------------------------------------------------------------------------------
+
+def git_top(path):
+    r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def check_cwd(cwd, me_info):
+    real = os.path.realpath(cwd or "")
+    if not os.path.isdir(real):
+        raise Refused("--cwd %s is not a directory" % cwd)
+    roots = list(WORK_ROOTS)
+    own = (me_info.get("foreground") or {}).get("cwd") or me_info.get("cwd")
+    top = own and git_top(own)
+    if top:
+        roots.append(top)
+    if not any(real == os.path.realpath(r) or real.startswith(os.path.realpath(r) + "/") for r in roots):
+        raise Refused("%s is outside the folders agents work in (%s, and your own repo): use a checkout or "
+                      "worktree there" % (cwd, ", ".join(r.replace(HOME, "~") for r in roots)))
+    return real
+
+
+def split_run(args, client_cwd, allow_on=False):
+    """[--name N] [--cwd D] [--bg] [--timeout S] [--on agents-box] -- <cmd> (also without the --)."""
+    opts = {"name": None, "cwd": None, "bg": False, "timeout": None, "on": None}
+    i = 0
+    while i < len(args) and args[i] != "--" and args[i].startswith("--"):
+        a = args[i]
+        if a == "--bg":
+            opts["bg"] = True
+        elif a in ("--name", "--cwd", "--timeout", "--on") and i + 1 < len(args):
+            opts[a[2:]] = args[i + 1]
+            i += 1
+        else:
+            raise Refused("unknown option %s" % a)
+        i += 1
+    cmd = args[i + 1:] if i < len(args) and args[i] == "--" else args[i:]
+    if not cmd:
+        raise Refused("nothing to run: agent-hc job [--name N] [--cwd D] [--bg] -- <command>")
+    if opts["on"] not in (None, BOX) or (opts["on"] and not allow_on):
+        raise Refused("--on: only %s, and only for job" % BOX)
+    if not opts["on"]:
+        opts["cwd"] = opts["cwd"] or client_cwd  # on agents-box, no --cwd means that machine's home
+    return opts, cmd
+
+
+def run_args(me, opts):
+    out = ["run", "--parent", me]
+    for k in ("name", "timeout", "on"):
+        if opts[k]:
+            out += ["--" + k, opts[k]]
+    if opts["bg"]:
+        out.append("--bg")
+    return out
+
+
+# ---- operations ----------------------------------------------------------------------------------------------
+
+def op_job(me, info, args, cwd):
+    opts, cmd = split_run(args, cwd, allow_on=True)
+    if len(cmd) == 1 and " " in cmd[0]:
+        cmd = ["sh", "-c", cmd[0]]
+    if os.path.basename(cmd[0]) in AGENT_PROGRAMS:
+        raise Refused("%s starts an agent or controls Herdr: use agent-delegate (pi-box-delegation skill)" % cmd[0])
+    if opts["on"]:  # agents-box: a worker node, unsandboxed by the owner's choice; cwd is that machine's.
+        # Core cannot give a terminal there a parent here, so the caller's child is a local terminal that runs it
+        # there and lasts as long as it does.
+        # A login shell there: the box's Core starts programs without a PATH search.
+        remote = [HC, "run", "--on", BOX, "--no-parent", "--timeout", "2000000", *(["--cwd", opts["cwd"]] if opts["cwd"] else []), "--",
+                  "/bin/sh", "-lc", 'exec "$@"', "sh"]
+        return hc(*run_args(me, {**opts, "on": None}), "--", *remote, *cmd)
+    where = check_cwd(opts["cwd"], info)
+    jail = [NONO, "run", "--silent", "--no-rollback", "--no-diagnostics", "--profile", JOB_PROFILE,
+            "--workdir", where, "--allow-cwd", "--"]
+    return hc(*run_args(me, opts), "--cwd", where, "--", *jail, *cmd)
+
+
+def guard_check(cmd, cwd):
+    with LOCK:  # the guard keeps its policy in module globals
+        if GUARD_DIR not in sys.path:
+            sys.path.insert(0, GUARD_DIR)
+        import agent_guard
+        try:
+            agent_guard.load_policy()
+            agent_guard.check_command(shlex.join(cmd), cwd, explain=False, outside=True)
+        except agent_guard.Denied as e:
+            raise Refused(str(e))
+
+
+def op_approved(me, info, args, cwd):
+    opts, cmd = split_run(args, cwd)
+    if os.path.basename(cmd[0]) not in APPROVED:
+        raise Refused("%s is not on the approved list (%s). Tests, builds and servers go through `agent-hc job`, "
+                      "which runs them sandboxed" % (cmd[0], ", ".join(sorted(APPROVED))))
+    where = check_cwd(opts["cwd"], info)
+    guard_check(cmd, where)
+    return hc(*run_args(me, opts), "--cwd", where, "--", *cmd)
+
+
+def op_verb(me, verb, args):
+    if verb == "wait" and "--children" in args:
+        if any(a for a in args if not a.startswith("-") and a not in ("any", "all") and not a.isdigit()):
+            raise Refused("wait --children waits on your own children only")
+        return hc("wait", *args, me)
+    target = next((a for a in args if not a.startswith("-")), None)
+    if not target:
+        raise Refused("%s needs a terminal: agent-hc %s <terminal>" % (verb, verb))
+    addr = resolve(target)
+    down, up, _ = family(me)
+    if addr in down or (verb in ("get", "read", "wait") and addr == me) or (verb == "send" and addr in up):
+        args = [addr if a == target else a for a in args]
+        return hc(verb, *args)
+    raise Refused("%s is not one of your terminals: you may %s only terminals you started%s"
+                  % (target, verb, " (and send to the ones that started you)" if verb == "send" else ""))
+
+
+def op_ls(me):
+    down, _, rows = family(me)
+    mine = [t for t in rows if t["address"] in down]
+    return subprocess.CompletedProcess([], 0, json.dumps({"terminals": mine}, indent=1) + "\n", "")
+
+
+def op_delegate(me, info, args, cwd):
+    for flag in ("--cwd",):
+        if flag in args and args.index(flag) + 1 < len(args):
+            check_cwd(args[args.index(flag) + 1], info)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LANG", "XDG_RUNTIME_DIR") if k in os.environ}
+    env.update(PATH="/usr/local/bin:/usr/bin:/bin:" + HOME + "/.local/bin", HC_TERMINAL_ID=me)
+    return subprocess.run(["/usr/bin/python3", "-I", DELEGATE, *args], capture_output=True, text=True,
+                          env=env, cwd=os.path.realpath(cwd) if os.path.isdir(cwd or "") else HOME, timeout=120)
+
+
+def handle(req, conn):
+    info = caller_of(conn)
+    me = info["address"]
+    op, args, cwd = req.get("op"), [str(a) for a in req.get("args", [])], req.get("cwd") or HOME
+    if op == "whoami":
+        return subprocess.CompletedProcess([], 0, me + "\n", "")
+    if op == "ls":
+        return op_ls(me)
+    if op == "templates":
+        return hc("templates")
+    if op in VERBS:
+        return op_verb(me, op, args)
+    if op == "job":
+        return op_job(me, info, args, cwd)
+    if op == "approved":
+        return op_approved(me, info, args, cwd)
+    if op == "exec":
+        cmd = args[args.index("--") + 1:] if "--" in args else args
+        return hc("exec", "--on", BOX, "--", *cmd, stdin=req.get("stdin"), timeout=620)
+    if op == "file":
+        return hc("file", *args[:1], "--on", BOX, *args[1:], stdin=req.get("stdin"), timeout=120)
+    if op == "delegate":
+        return op_delegate(me, info, args, cwd)
+    raise Refused("unknown operation %r: run agent-hc help" % op)
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            line = self.rfile.readline(4 * 1024 * 1024)
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("not an object")
+            r = handle(req, self.connection)
+            out = {"code": r.returncode, "stdout": r.stdout or "", "stderr": r.stderr or ""}
+        except Refused as e:
+            out = {"code": 9, "stdout": "", "stderr": "agent-hc: %s\n" % e}
+        except Exception as e:  # never kill the service for one bad request
+            out = {"code": 1, "stdout": "", "stderr": "agent-hc: broker error: %s: %s\n" % (type(e).__name__, e)}
+        self.wfile.write((json.dumps(out) + "\n").encode())
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+def main(argv):
+    global SOCKET, JOB_PROFILE, DELEGATE, GUARD_DIR
+    it = iter(argv)
+    for a in it:  # test instances only: the service unit passes none
+        if a == "--socket":
+            SOCKET = next(it)
+        elif a == "--job-profile":
+            JOB_PROFILE = next(it)
+        elif a == "--delegate":
+            DELEGATE = next(it)
+        elif a == "--guard-dir":
+            GUARD_DIR = next(it)
+    os.umask(0o077)
+    try:
+        os.unlink(SOCKET)
+    except FileNotFoundError:
+        pass
+    with Server(SOCKET, Handler) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

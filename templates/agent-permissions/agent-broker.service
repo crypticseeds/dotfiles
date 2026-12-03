@@ -1,0 +1,11 @@
+[Unit]
+Description=Herdr Core for agents: agent-hc's broker (docs/specs/agent-broker.md)
+# installed root-owned by templates/agent-permissions/regen-agent-host.sh
+ConditionPathExists=/usr/local/lib/agent-broker/agent-brokerd
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/agent-broker/agent-brokerd
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

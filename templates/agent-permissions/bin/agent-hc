@@ -1,0 +1,62 @@
+#!/usr/bin/python3 -I
+"""agent-hc: Herdr Core for agents, through agent-brokerd (docs/specs/agent-broker.md). Installed root-owned, also
+as `agent-delegate` (then it is `agent-hc delegate`)."""
+import json
+import os
+import socket
+import sys
+
+HELP = """agent-hc: Herdr Core for agents (the broker does it for you, for your own terminals only)
+
+  agent-hc job [--name N] [--cwd D] [--bg] [--timeout S] -- <cmd>
+        a test suite, build, server or watcher, as a visible child, sandboxed (writes only its folder, no secrets)
+  agent-hc job --on agents-box [--name N] [--cwd D] [--bg] -- <cmd>     the same on agents-box (unsandboxed)
+  agent-hc approved [--name N] [--cwd D] [--bg] -- <docker|gh|coderabbit|modal|doppler ...>
+        an approved program outside the sandbox, after the agent guard's checks
+        (docker: start, stop, run, rm, logs, inspect ...; no host mounts outside the repo, no privileged flags)
+  agent-delegate ...                       start an agent worker (pi-box-delegation skill)
+  agent-hc wait <t> | wait --children any|all     until it stops working | your children
+  agent-hc read [--lines N] <t> | get <t> | ls | send <t> <text> | keys <t> <keys> | interrupt <t> | kill <t> | rm <t>
+  agent-hc exec -- <cmd> | file read|write|edit <path> ...     on agents-box
+  agent-hc whoami | templates
+
+Only terminals you started (send: also the ones that started you). Plain `hc` is not available to agents."""
+
+
+def main(argv):
+    me = os.path.basename(sys.argv[0])
+    if me == "agent-delegate":
+        op, args = "delegate", argv
+    elif not argv or argv[0] in ("help", "-h", "--help"):
+        print(HELP)
+        return 0
+    else:
+        op, args = argv[0], argv[1:]
+    path = "/run/user/%d/agent-broker.sock" % os.getuid()
+    if args[:1] == ["--socket"] and len(args) > 1:  # tests: a broker instance of your own
+        path, args = args[1], args[2:]
+    req = {"op": op, "args": args, "cwd": os.getcwd()}
+    if op in ("exec", "file") and not sys.stdin.isatty():
+        req["stdin"] = sys.stdin.read()
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(path)
+    except OSError as e:
+        sys.stderr.write("agent-hc: cannot reach the broker at %s (%s): is agent-broker.service running? "
+                         "(systemctl --user status agent-broker)\n" % (path, e.strerror or e))
+        return 1
+    with s:
+        s.sendall((json.dumps(req) + "\n").encode())
+        f = s.makefile("rb")
+        line = f.readline()
+    if not line:
+        sys.stderr.write("agent-hc: the broker closed the connection without an answer\n")
+        return 1
+    out = json.loads(line)
+    sys.stdout.write(out.get("stdout", ""))
+    sys.stderr.write(out.get("stderr", ""))
+    return int(out.get("code", 1))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
