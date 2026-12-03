@@ -1749,6 +1749,12 @@ def check():
                         ("XDG_RUNTIME_DIR=/tmp/x agent-delegate resources", True), ("agent-delegate resources", False)):
         expect("[agent-host guard, agent-delegate] %s" % cmd, denied,
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    for cmd, denied in (("PATH=/tmp/x hc ls", True), ("LD_PRELOAD=/tmp/x.so herdr pane list", True),
+                        ("BASH_ENV=/tmp/x agent-clean", True), ("HC_SOCKET=/tmp/x.sock hc ls", True),
+                        ("HC_SESSION=test hc ls", False), ("hc ls", False), ("agent-clean --caches", False),
+                        ("hc run --bg --name t -- env FOO=1 make build", False)):
+        expect("[agent-host guard, env prefix] %s" % cmd, denied,
+               hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
     # ~, $HOME and ${HOME} spellings run in --selftest (fake home); here the symlink fixtures
     for cmd in ("hc run -- cat values.yaml", "hc run --bg -- python3 values.yaml", "hc run -- bash -c 'cat values.yaml'",
                 "hc run 'cat values.yaml'"):
@@ -1831,6 +1837,22 @@ def check():
             ("herdr", "Bash", bg, True, "herdr pane run"), ("herdr", "Agent", {}, True, "herdr agent start"),
             ("none", "Bash", bg, False, ""), ("none", "Agent", {}, False, ""),
             ("herdr-app", "Bash", {"command": "ls"}, False, ""),
+            # reviews and test suites in the foreground go to the multiplexer too; quick and targeted runs do not
+            ("herdr-app", "Bash", {"command": "/home/u/.local/bin/coderabbit review --agent --base main"}, True, "hc run --bg"),
+            ("herdr-app", "Bash", {"command": "cd x && timeout 600 python3 a/generate.py --check | tail -3"}, True, "hc run --bg"),
+            ("herdr-app", "Bash", {"command": "make test"}, True, "hc run --bg"),
+            ("herdr-app", "Bash", {"command": "git pull\nuv run pytest -q"}, True, "hc run --bg"),
+            ("herdr-app", "Bash", {"command": "go test ./..."}, True, "hc run --bg"),
+            ("herdr", "Bash", {"command": "pnpm test"}, True, "herdr pane run"),
+            ("herdr-app", "Bash", {"command": "hc run --bg --name t -- make test"}, False, ""),
+            ("herdr-app", "Bash", {"command": "coderabbit auth status --agent"}, False, ""),
+            ("herdr-app", "Bash", {"command": "coderabbit review --help"}, False, ""),
+            ("herdr-app", "Bash", {"command": "pytest tests/test_x.py -q"}, False, ""),
+            ("herdr-app", "Bash", {"command": "go test ./pkg/router -run TestX"}, False, ""),
+            ("herdr-app", "Bash", {"command": "git commit -m 'fix; make test passes'"}, False, ""),
+            ("herdr-app", "Bash", {"command": "cat > notes.md <<'X'\nmake test\nX"}, False, ""),
+            ("herdr-app", "Bash", {"command": "grep -rn pytest ."}, False, ""),
+            ("none", "Bash", {"command": "make test"}, False, ""),
             ("herdr-app", "Bash", {"command": "hc run --bg --name x -- npm test", "run_in_background": True}, False, ""),
             ("herdr", "Bash", {"command": "herdr agent wait w", "run_in_background": True}, False, ""),
             # stacked PRs, on every host
