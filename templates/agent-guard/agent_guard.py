@@ -56,6 +56,8 @@ OUTSIDE = {"git", "gh", "pre-commit", "aws", "terraform", "tofu", "kubectl", "he
            "doppler", "coderabbit", "opencode", "omp"}
 # git-in <dir> <git args> (bin/git-in) is the only way to run git in another repo outside the sandbox
 OUTSIDE.add("git-in")
+# agent-delegate runs outside the sandbox too: no VAR= prefix may steer it (PYTHONPATH, PATH, XDG_RUNTIME_DIR)
+OUTSIDE.add("agent-delegate")
 # Claude Code never exempts a git command with one of these global options from the sandbox
 GIT_REDIRECT = ("-C", "-c", "--git-dir", "--work-tree")
 GIT_READ_SUBS = {"status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame",
@@ -577,7 +579,7 @@ def check_segment(t, cwd, outside=False):
         for a in args:
             for uri in re.findall(r"file://([^\"'\s?#]+)", a):
                 check_args(tool, [urllib.parse.unquote(uri)], cwd)
-    if tool in ("pre-commit", "coderabbit", "opencode", "omp"):
+    if tool in ("pre-commit", "coderabbit", "opencode", "omp", "agent-delegate"):
         return
     pos = positionals(tool, args)
     one, two = pos[:1], " ".join(pos[:2])

@@ -2748,6 +2748,10 @@ bash:
       approval: allow
     - match: "agent-clean *"
       approval: allow
+    - match: "agent-delegate"
+      approval: allow
+    - match: "agent-delegate *"
+      approval: allow
     - match: "opencode"
       approval: allow
     - match: "opencode *"

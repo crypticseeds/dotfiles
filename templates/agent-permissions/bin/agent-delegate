@@ -1,14 +1,17 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Pi resource sampling and admission for Herdr delegation."""
 import argparse
 import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import time
 
 INTERVAL = 15
+# This runs outside the sandbox: nothing the caller's environment can redirect (-I above, hc by absolute path).
+HC = str(Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/bin/hc")
 STATE = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "agent-delegate"
 
 
@@ -55,7 +58,7 @@ def sample():
 
 
 def hc(*args):
-    return subprocess.run(["hc", *args], capture_output=True, text=True, timeout=20)
+    return subprocess.run([HC, *args], capture_output=True, text=True, timeout=20)
 
 
 def resources():
@@ -63,7 +66,7 @@ def resources():
                 "head -n1 /proc/stat; sleep 1; head -n1 /proc/stat; "
                 "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; getconf _NPROCESSORS_ONLN")
     if result.returncode:
-        raise SystemExit("Unable to read resources from agents-box")
+        raise SystemExit(f"Unable to read resources from agents-box: {(result.stderr or result.stdout).strip()}")
     first, last, total_ram, available_ram, cores = result.stdout.splitlines()
     before, after = (list(map(int, row.split()[1:9])) for row in (first, last))
     elapsed = sum(after) - sum(before)
@@ -151,8 +154,9 @@ def main():
     # The queue owns the worker and stays live until that worker exits.
     queued = os.environ.get("AGENT_DELEGATE_PARENT")
     if not queued:
-        os.execvp("hc", ["hc", "run", "--bg", "--parent", args.parent, "--name", f"queue-{args.name}",
-                         "--", "env", f"AGENT_DELEGATE_PARENT={args.parent}", "python3", __file__, *os.sys.argv[1:]])
+        os.execv(HC, [HC, "run", "--bg", "--parent", args.parent, "--name", f"queue-{args.name}",
+                      "--", "/usr/bin/env", f"AGENT_DELEGATE_PARENT={args.parent}", "/usr/bin/python3", "-I", __file__,
+                      *os.sys.argv[1:]])
     args.parent = queued
     STATE.mkdir(mode=0o700, exist_ok=True)
     previous = None
@@ -177,8 +181,10 @@ def main():
         if result.returncode:
             raise SystemExit(result.stderr or result.stdout)
         outcome = json.loads(result.stdout)
-        if outcome["ended"]:
-            raise SystemExit(outcome.get("exit_code") or 0)
+        # "ended" only says this wait is over: an agent that merely finished a turn (reason "status") is alive,
+        # and exiting here would kill it with the queue. Leave only when the worker itself has exited.
+        if outcome.get("reason") == "exit":
+            raise SystemExit(outcome.get("exit_code") or (1 if outcome.get("signal") else 0))
         time.sleep(INTERVAL)
 
 
