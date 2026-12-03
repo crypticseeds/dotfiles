@@ -580,6 +580,9 @@ ALLOW_LIVE = [
 #  - agent-clean (bin/agent-clean, installed root-owned like git-in): agents remove their finished
 #    worktrees, stale agent tmp/scratch and rebuildable caches (~/.cache, ~/.terraform.d) without
 #    asking the owner. It deletes only fixed agent-owned locations and takes no path to delete.
+#  - agent-delegate (bin/agent-delegate, installed root-owned): it drives hc, so it needs the same socket as
+#    hc; sandboxed, its own hc calls fail. Root-owned because a stowed copy would be agent-writable code run
+#    outside the sandbox. What it starts is no more than `hc run` already allows.
 #  - coderabbit review: the sandbox proxy closes its WebSocket ("Connection failed: WebSocket closed")
 #    and ~/.coderabbit is read-only inside it, except reviews/ and logs/ (AGENT_HOST_WRITE). Its other
 #    subcommands work sandboxed.
@@ -591,7 +594,7 @@ ALLOW_LIVE = [
 # these except herdr; the deny rules still apply.
 AGENT_HOST_EXCLUDED = ["git *", "gh *", "git-in *", "pre-commit *", "herdr *", "hc *", "kubectl *", "helm *",
                        "agent-clean", "agent-clean *", "coderabbit review", "coderabbit review *",
-                       "opencode *", "omp *"]
+                       "agent-delegate *", "opencode *", "omp *"]
 # Claude under nono (agent-launch claude): Claude's own bwrap sandbox cannot nest inside nono (nono blocks the
 # AF_NETLINK socket bwrap needs for its loopback), so nono is Claude's only sandbox there. agent-launch binds a
 # second managed settings file (claude_nono_settings, installed at NONO_CLAUDE_SETTINGS) over the real one, and
@@ -645,7 +648,7 @@ AGENT_HOST_ALLOW_BASH = [
     "gh pr diff", "gh pr checkout", "gh run rerun", "gh run cancel", "gh run watch", "gh issue create",
     "gh issue comment", "gh issue close", "gh issue edit", "gh api", "gh secret list", "gh secret set",
     "gh repo clone", "gh repo create",
-    "pre-commit", "herdr", "hc", "agent-clean",
+    "pre-commit", "herdr", "hc", "agent-clean", "agent-delegate",
     # agents starting, messaging and reading other agents (opencode-workers skill)
     "opencode", "omp",
     # Doppler: list projects, configs and environments (names, never values)
@@ -1299,6 +1302,8 @@ AGENT_HOST_DESTRUCTIVE = [
 AGENT_HOST_NORMAL = [  # (command, fixture, opencode/omp decision): allowed in Claude
     ("git push -u origin feat/x", "clean", "allow"), ("git-in . push origin feat/x", "clean", "allow"),
     ("agent-clean", "clean", "allow"), ("agent-clean --caches .worktrees/x", "clean", "allow"),
+    ("agent-delegate resources", "clean", "allow"),
+    ("agent-delegate --name t --cwd . --provider anthropic --model haiku task", "clean", "allow"),
     ("git-in . push --force-with-lease origin feat/x", "clean", "allow"),
     ("git-in . commit -m 'feat: x'", "clean", "allow"), ("git-in . branch feat/y origin/main", "clean", "allow"),
     ("git-in . -c user.name=x commit -m x", "clean", "allow"), ("git -C . status", "clean", "allow"),
@@ -1484,7 +1489,7 @@ def check():
     expect("[agent-host] repo settings cannot add rules", True, host["allowManagedPermissionRulesOnly"])
     excluded = host["sandbox"]["excludedCommands"]
     for tool in ("git *", "gh *", "git-in *", "herdr *", "hc *", "pre-commit *", "terraform *", "aws *", "doppler *", "kubectl *",
-                 "agent-clean", "agent-clean *", "coderabbit review *", "opencode *", "omp *"):
+                 "agent-clean", "agent-clean *", "agent-delegate *", "coderabbit review *", "opencode *", "omp *"):
         expect("[agent-host] %s runs outside the sandbox" % tool, True, tool in excluded)
     expect("[agent-host] no mid-pattern exclusions (they never match)", [], [e for e in excluded if "*" in e[:-1]])
     host_fs = host["sandbox"]["filesystem"]
@@ -1812,10 +1817,12 @@ def check():
         expect("[route session hook] %s worktree rule only under Herdr Core" % where,
                where == "herdr-app", bool(got) and "Never cd into or edit files in another worktree" in got["additionalContext"])
     bg = {"command": "npm test", "run_in_background": True}
+    # on agents-pi, agent-route sends the harness's delegation tools to agent-delegate (pi-box-delegation)
+    delegate = "agent-delegate" if os.uname().nodename.split(".")[0] == "agents-pi" else "hc run --bg"
     for where, tool, tool_input, denied, cmd in (
             ("herdr-app", "Bash", bg, True, "hc run --bg --name <slug> --cwd"),
-            ("herdr-app", "Agent", {"subagent_type": "Explore"}, True, "hc run --bg"),
-            ("herdr-app", "Task", {}, True, "hc run --bg"), ("herdr-app", "Workflow", {}, True, "hc run --bg"),
+            ("herdr-app", "Agent", {"subagent_type": "Explore"}, True, delegate),
+            ("herdr-app", "Task", {}, True, delegate), ("herdr-app", "Workflow", {}, True, delegate),
             ("herdr", "Bash", bg, True, "herdr pane run"), ("herdr", "Agent", {}, True, "herdr agent start"),
             ("none", "Bash", bg, False, ""), ("none", "Agent", {}, False, ""),
             ("herdr-app", "Bash", {"command": "ls"}, False, ""),

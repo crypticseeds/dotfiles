@@ -130,6 +130,7 @@
     "agent-clean *",
     "coderabbit review",
     "coderabbit review *",
+    "agent-delegate *",
     "opencode *",
     "omp *"
   ],

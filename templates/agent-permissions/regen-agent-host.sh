@@ -10,6 +10,7 @@
 #     omp      -> ~/.omp/agent/config.yml                  (merged: your other omp settings are kept)
 #     git-in   -> /usr/local/bin/git-in                    (root-owned: git in another repo, see bin/git-in)
 #     agent-clean -> /usr/local/bin/agent-clean            (root-owned: agents clean up, see bin/agent-clean)
+#     agent-delegate -> /usr/local/bin/agent-delegate      (root-owned: Pi / agents-box delegation)
 #     guard    -> /usr/local/lib/agent-guard/agent_guard.py (root-owned: the Claude, opencode and omp command guard)
 #     omp ext  -> ~/.omp/agent/extensions/agent-guard.ts   (user-owned: omp calls the installed guard before bash)
 #     omp route-> ~/.omp/agent/extensions/mux-route.ts     (user-owned: omp multiplexer routing, needs ~/.local/bin/agent-route from `make restow`)
@@ -78,8 +79,15 @@ else
   sudo install -D -m 0644 -o root -g root "$here/agent-host/opencode.json" /etc/opencode/opencode.json
   sudo install -D -m 0755 -o root -g root "$here/bin/git-in" /usr/local/bin/git-in
   sudo install -D -m 0755 -o root -g root "$here/bin/agent-clean" /usr/local/bin/agent-clean
+  sudo install -D -m 0755 -o root -g root "$here/bin/agent-delegate" /usr/local/bin/agent-delegate
+  # the old stowed link would shadow the root-owned copy on PATH
+  if [ -L "$HOME/.local/bin/agent-delegate" ]; then rm -f "$HOME/.local/bin/agent-delegate"; fi
+  if [ "$(hostname -s)" = agents-pi ]; then
+    systemctl --user daemon-reload && systemctl --user enable agent-delegate.service &&
+      systemctl --user restart agent-delegate.service
+  fi
   install -D -m 0600 "$tmp/omp.yml" "$omp_target"
   install -D -m 0644 "$here/../agent-guard/adapters/omp-agent-guard.ts" "$HOME/.omp/agent/extensions/agent-guard.ts"
   install -D -m 0644 "$here/../agent-guard/adapters/omp-mux-route.ts" "$HOME/.omp/agent/extensions/mux-route.ts"
-  echo "regen-agent-host: done, installed Claude, opencode and omp policies, git-in, agent-clean and the guard with its policy (restart their sessions)"
+  echo "regen-agent-host: done, installed Claude, opencode and omp policies, git-in, agent-clean, agent-delegate and the guard with its policy (restart their sessions)"
 fi

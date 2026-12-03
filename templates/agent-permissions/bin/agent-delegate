@@ -63,7 +63,7 @@ def resources():
                 "head -n1 /proc/stat; sleep 1; head -n1 /proc/stat; "
                 "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; getconf _NPROCESSORS_ONLN")
     if result.returncode:
-        raise SystemExit("Unable to read resources from agents-box")
+        raise SystemExit(f"Unable to read resources from agents-box: {(result.stderr or result.stdout).strip()}")
     first, last, total_ram, available_ram, cores = result.stdout.splitlines()
     before, after = (list(map(int, row.split()[1:9])) for row in (first, last))
     elapsed = sum(after) - sum(before)

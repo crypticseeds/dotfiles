@@ -200,6 +200,8 @@
       "hc *": "allow",
       "agent-clean": "allow",
       "agent-clean *": "allow",
+      "agent-delegate": "allow",
+      "agent-delegate *": "allow",
       "opencode": "allow",
       "opencode *": "allow",
       "omp": "allow",
