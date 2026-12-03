@@ -177,8 +177,10 @@ def main():
         if result.returncode:
             raise SystemExit(result.stderr or result.stdout)
         outcome = json.loads(result.stdout)
-        if outcome["ended"]:
-            raise SystemExit(outcome.get("exit_code") or 0)
+        # "ended" only says this wait is over: an agent that merely finished a turn (reason "status") is alive,
+        # and exiting here would kill it with the queue. Leave only when the worker itself has exited.
+        if outcome.get("reason") == "exit":
+            raise SystemExit(outcome.get("exit_code") or (1 if outcome.get("signal") else 0))
         time.sleep(INTERVAL)
 
 
