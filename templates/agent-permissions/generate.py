@@ -1744,6 +1744,11 @@ def check():
                         ("hc run -- doppler secrets --only-names", False), ("hc run -- terraform plan", False)):
         expect("[agent-host guard, hc run] %s" % cmd, denied,
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    # agent-delegate runs outside the sandbox: an environment prefix could make it load or run agent-written code
+    for cmd, denied in (("PYTHONPATH=/tmp/x agent-delegate resources", True), ("PATH=/tmp/x agent-delegate resources", True),
+                        ("XDG_RUNTIME_DIR=/tmp/x agent-delegate resources", True), ("agent-delegate resources", False)):
+        expect("[agent-host guard, agent-delegate] %s" % cmd, denied,
+               hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
     # ~, $HOME and ${HOME} spellings run in --selftest (fake home); here the symlink fixtures
     for cmd in ("hc run -- cat values.yaml", "hc run --bg -- python3 values.yaml", "hc run -- bash -c 'cat values.yaml'",
                 "hc run 'cat values.yaml'"):
