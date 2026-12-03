@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""agent-route: keep delegated agents and long or background jobs on the multiplexer that hosts the session,
+"""agent-route: keep delegated agents, reviews, test suites and background jobs on the multiplexer that hosts the session,
 pull requests stacked, and work in another worktree with that worktree's own worker.
 
 One script for every harness hook, plugin and extension (Claude, Codex, opencode, omp). The host comes from
@@ -201,6 +201,66 @@ def route(tool, tool_input, cwd, name):
             "commands stay normal. %s" % (entry["label"][0].upper() + entry["label"][1:], what, how, entry["see"]))
 
 
+def quoted_segments(command):
+    """Like segments(), but quote-aware and without heredoc bodies, so text that only mentions a command is not one."""
+    lex = shlex.shlex(command.split("<<")[0], posix=True, punctuation_chars=";&|()<>\n")
+    lex.whitespace, lex.whitespace_split = " \t\r", True
+    words = []
+    for token in list(lex) + [";"]:
+        if token and set(token) <= set(";&|()<>\n"):
+            while words and (ENV_ASSIGN.match(words[0]) or words[0] in ("time", "nohup", "command", "env")):
+                words = words[1:]
+            if len(words) > 2 and words[0] == "timeout":
+                words = words[2:]
+            if words:
+                yield words
+            words = []
+        else:
+            words.append(token)
+
+
+def long_job(command):
+    """The review or test-suite run in a foreground shell command, or None. A run aimed at named files or
+    packages is quick enough to stay a normal call."""
+    for words in quoted_segments(command):
+        tool, args = os.path.basename(words[0]), words[1:]
+        if tool in ("uv", "poetry") and args[:1] == ["run"] and len(args) > 1:
+            tool, args = os.path.basename(args[1]), args[2:]
+        if re.fullmatch(r"python[0-9.]*", tool) and args:
+            if args[0] == "-m" and len(args) > 1:
+                tool, args = args[1], args[2:]
+            elif os.path.basename(args[0]) == "generate.py" and "--check" in args:
+                return "the policy self-test (generate.py --check)"
+        if set(args) & {"--help", "-h", "--version", "--collect-only"}:
+            continue
+        plain = [a for a in args if not a.startswith("-")]
+        if tool == "coderabbit" and plain[:1] == ["review"]:
+            return "a CodeRabbit review"
+        if tool == "make" and set(plain) & {"test", "check"}:
+            return "`make %s`" % " ".join(plain)
+        if tool == "pytest" and not any(".py" in a or "::" in a for a in plain):
+            return "the whole pytest suite"
+        if tool in ("go", "cargo") and plain[:1] == ["test"] and (plain[1:] in ([], ["./..."])):
+            return "the whole `%s test` suite" % tool
+        if tool in ("npm", "pnpm", "yarn", "bun") and plain in (["test"], ["run", "test"]):
+            return "the whole `%s test` suite" % tool
+    return None
+
+
+def long_job_reason(tool, tool_input, cwd, name):
+    """Under a multiplexer: the redirect message for a review or test suite run in the harness's own shell."""
+    if name not in HOSTS or tool not in BASH_TOOLS:
+        return None
+    command = str(tool_input.get("command") or "")
+    what = long_job(command)
+    if not what:
+        return None
+    return ("%s hosts this session, so %s may not run in your own shell. Run it as a visible child instead: %s. "
+            "Run only that command in the child, and keep working or end your turn until it reports. %s"
+            % (HOSTS[name]["label"][0].upper() + HOSTS[name]["label"][1:], what,
+               HOSTS[name]["job"](cwd or os.getcwd(), ""), HOSTS[name]["see"]))
+
+
 def segments(command):
     """The command's simple commands as word lists (split on ; && || | & newlines and subshells)."""
     for seg in SEGMENT.split(command or ""):
@@ -318,6 +378,8 @@ def cmd_check(neutral):
                     reason = "Load the pi-box-delegation skill and delegate through agent-delegate so the worker follows host load limits and stays visible under its parent."
             if not reason and name == "herdr-app":
                 reason = worktree_reason(t, tool_input, cwd)
+            if not reason:
+                reason = long_job_reason(t, tool_input, cwd, name)
     except Exception:
         return 0
     if not reason:
