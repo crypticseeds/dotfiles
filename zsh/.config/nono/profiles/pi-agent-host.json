@@ -20,7 +20,8 @@
       "~/.local/go"
     ],
     "unix_socket": [
-      "$XDG_RUNTIME_DIR/agent-broker.sock"
+      "$XDG_RUNTIME_DIR/agent-broker.sock",
+      "/run/docker.sock"
     ],
     "unix_socket_subtree": [
       "$XDG_CONFIG_HOME/herdr/sessions"

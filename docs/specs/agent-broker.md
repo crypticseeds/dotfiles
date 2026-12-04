@@ -2,8 +2,8 @@
 
 Status: approved and built (2026-12-03). Builds on agent-delegate (#44, #45, #51).
 
-Owner decisions: agents keep Docker container management (start, stop, run, rm, logs, inspect), through the
-broker with the guard's checks; agents-box stays unsandboxed (a worker node; its kernel has no Landlock, so nono
+Owner decisions: agents keep full Docker access, nono sessions included (the Docker socket stays granted, so
+`docker` works as a plain command; Docker access is root-equivalent on this machine, accepted by the owner); agents-box stays unsandboxed (a worker node; its kernel has no Landlock, so nono
 cannot run there).
 
 ## Why
@@ -104,7 +104,7 @@ and secret-printing checks, and each tool's own rules. Adding a program is an ow
 
 - `hc *` and `herdr *` stop being Claude `excludedCommands` (herdr: see Non-goals); `hc` drops from the
   opencode/omp allow lists. `agent-hc *` takes its place.
-- `pi-agent-host.json` drops the Core socket and `/run/docker.sock` grants; it gains the broker socket.
+- `pi-agent-host.json` drops the Core socket grant and gains the broker socket (Docker's socket stays: owner decision).
 - The routing hook, AGENTS.md, the herdr-app and pi-box-delegation skills and the redirect messages say
   `agent-hc job|agent|read|wait ...` instead of `hc run`.
 - Docker: available to agents only through the approved list (read-only forms the guard already allows), or not
