@@ -25,11 +25,12 @@ bigger exit than `hc`.
 
 ## Goals
 
-1. No agent can run an arbitrary program outside a sandbox, on either machine, through Herdr or Docker.
+1. No agent can run an arbitrary program outside a sandbox through Herdr. (Docker stays fully available by owner
+   decision, so it remains a root-equivalent path; agents-box is unsandboxed by design.)
 2. Agents keep their everyday workflow: run test suites, builds and dev servers as visible children; start other
    agents; read, wait on, message and stop their own children; check agents-box resources.
-3. The few jobs that need the outside today (`coderabbit review`, `gh run watch`, specific `modal` and `doppler`
-   forms) keep working, through an owner-approved list.
+3. The few jobs that need the outside today (`coderabbit review`, `gh run watch`, `doppler run` around one of
+   them) keep working, through an owner-approved list. `modal` runs inside the agent's own sandbox instead.
 4. Agents cannot touch terminals they did not start: not the owner's shells, not another session's workers.
 
 ## Non-goals
@@ -89,13 +90,18 @@ that terminal is the caller. No match: refused. Every terminal the broker starts
 | `read`, `wait`, `get`, `send`, `keys`, `interrupt`, `kill`, `rm` | The `hc` verb on one terminal | Only the caller's own children; `send` refused for anything else (no typing into the owner's shells) |
 | `ls` | Live terminals | Filtered to the caller's own children |
 
-**Job sandbox profile** (new nono profile `agent-job`, extends nothing): read the system and the cwd's repo,
-write only the cwd's repo plus the build caches already granted to agents (`AGENT_HOST_WRITE`), no secret paths
-(same list as `SECRET_PATHS_HOME`), network through nono's proxy with the existing allowlist, local listen allowed
-(dev servers), no unix sockets.
+**Job sandbox profile** (nono profile `agent-job`, generated from `agent-base` and installed root-owned): write
+only the job's folder plus the build caches already granted to agents, no secret paths, local listen allowed (dev
+servers), no unix sockets. Network is open, as it was for `hc run` jobs (an allowlist would be its own project).
+Around nono, a bwrap layer like agent-launch's: the repo's git hooks and config (and core.hooksPath, worktree
+config) read-only, agent config (`.claude`, `.mcp.json`, `opencode.json`, `.omp`, `.envrc`) read-only, dotenv
+files masked. Jobs refuse to start while `~/.config/nono/profiles/default.json` exists (it would replace nono's
+built-in `default` that the job profile extends). nono cannot sandbox `~/dotfiles` itself (a protected file lives
+inside it); jobs for that repo run in a worktree.
 
-**Approved list**: the programs `docker`, `podman`, `coderabbit`, `gh`, `modal`, `doppler` (`APPROVED` in
-`agent-brokerd`, root-owned once installed). Every command is then checked by the agent guard exactly as an
+**Approved list**: `docker`, `coderabbit`, `gh`, `doppler`, each run from its installed path (`APPROVED` in
+`agent-brokerd`, root-owned once installed), never a same-named file of the caller's. `doppler run` only around
+another approved program, so an injected secret never reaches the caller's own script. Every command is then checked by the agent guard exactly as an
 outside-the-sandbox command (`check_command(..., outside=True)`): Docker's run/build/cp/exec checks (no
 privileged, host-namespace or capability flags, no host mounts outside the repo or into .git), the secret-path
 and secret-printing checks, and each tool's own rules. Adding a program is an owner edit plus `regen-agent-host.sh`.
