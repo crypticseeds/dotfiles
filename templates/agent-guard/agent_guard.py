@@ -45,7 +45,7 @@ CREDITS_UNTIL = ""  # last day (YYYY-MM-DD) `coderabbit --use-credits` is allowe
 EXCLUDED = []       # the Claude sandbox's excludedCommands
 HOOKS_PATHS = {}    # repo dir -> the repo-local core.hooksPath its config may set
 EXPLAIN = True      # explain chains that run sandboxed (policy flag, and only for the claude harness)
-BROKER = False      # agents reach Herdr Core only through agent-hc (agent-brokerd): plain hc is refused
+BROKER = ""         # agent-hc's path: where it is installed, agents reach Herdr Core only through it (plain hc refused)
 SECRET_RX = []
 SECRET_DIRS = set()
 SECRET_PRINT_PATTERNS = []  # command-line globs that print secrets (same semantics as the harness deny rules)
@@ -183,7 +183,7 @@ def set_policy(p):
     SECRET_GLOBS, REPO_ROOTS = list(p["secret_globs"]), list(p["repo_roots"])
     CREDITS_UNTIL, EXCLUDED = p["coderabbit_credits_until"], list(p["excluded_commands"])
     HOOKS_PATHS, EXPLAIN = dict(p["hooks_paths"]), p["explain_sandboxed_chains"]
-    BROKER = bool(p.get("hc_broker", False))
+    BROKER = p.get("hc_broker") or ""
     SECRET_RX = [_regex(g) for g in SECRET_GLOBS]
     SECRET_PRINT_PATTERNS = list(p["secret_print_patterns"])
     # `*` matches anything (also across spaces), the rest is literal, the whole line must match; case-insensitive
@@ -549,7 +549,7 @@ def check_segment(t, cwd, outside=False):
             deny("`%s` prints secrets (hc run starts it outside every sandbox)" % line)
     check_protected_writes(tool, args, cwd)
     # excluded too, but with no argument rules: PATH= and friends could still swap what runs outside the sandbox
-    if BROKER and tool in ("hc", "herdr-core"):
+    if BROKER and tool in ("hc", "herdr-core") and os.path.exists(BROKER):
         deny("plain hc is not available to agents here: use agent-hc (agent-hc help), which runs jobs sandboxed "
              "and lets you manage the terminals you started; agent-delegate starts workers")
     if tool in ("hc", "herdr", "agent-clean"):

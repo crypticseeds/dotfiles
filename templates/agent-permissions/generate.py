@@ -901,6 +901,7 @@ def claude_secret_paths(os_name):
 GUARD_SCRIPT = HERE.parent / "agent-guard" / "agent_guard.py"
 GUARD_POLICY_FILE = HERE.parent / "agent-guard" / "policy.json"
 GUARD_COMMAND = "python3 /usr/local/lib/agent-guard/agent_guard.py"
+AGENT_HC = "/usr/local/bin/agent-hc"  # the broker client: where it exists, the guard refuses plain hc
 
 
 def agent_host_guard_hook():
@@ -925,7 +926,7 @@ def agent_job_profile():
 
 
 def guard_policy(os_name, repo_roots=("~/REPOS",), credits_until=CODERABBIT_CREDITS_UNTIL,
-                 hooks_paths=AGENT_HOST_HOOKS_PATHS, explain_sandboxed_chains=True, hc_broker=False):
+                 hooks_paths=AGENT_HOST_HOOKS_PATHS, explain_sandboxed_chains=True, hc_broker=""):
     """The values the guard used to get by string substitution, as its policy file."""
     return {
         "_comment": [
@@ -942,7 +943,8 @@ def guard_policy(os_name, repo_roots=("~/REPOS",), credits_until=CODERABBIT_CRED
             "secret_print_patterns: command-line globs (`*` = anything, case-insensitive) the guard denies inside",
             "`hc run`, which runs outside every sandbox where the harness deny rules see only `hc`; generated from",
             "SECRET_PRINT_BASH in generate.py (the secret-printing part of DENY_BASH).",
-            "hc_broker: agents reach Herdr Core only through agent-hc (bin/agent-brokerd), so plain hc is refused.",
+            "hc_broker: agent-hc's path; where that file exists, agents reach Herdr Core only through it (bin/agent-brokerd) "
+            "and plain hc is refused. Hosts without it keep plain hc.",
         ],
         "secret_globs": home_paths(os_name) + abs_paths(os_name) + PROC_SECRET_PATHS + SECRET_PATHS_ANY,
         "repo_roots": list(repo_roots),
@@ -1784,13 +1786,20 @@ def check():
         expect("[agent-host guard, env prefix] %s" % cmd, denied,
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
     # with the broker (agent host): plain hc is refused, agent-hc is the way, and nothing may steer it
-    brokered = guard_entry(guard_policy("linux", [str(root)], hc_broker=True))
+    client = root / "agent-hc"
+    client.touch()
+    brokered = guard_entry(guard_policy("linux", [str(root)], hc_broker=str(client)))
     for cmd, denied in (("hc ls", True), ("hc run --bg --name t -- make test", True), ("herdr-core ls", True),
                         ("agent-hc job --bg --name t -- make test", False), ("agent-hc ls", False),
                         ("PATH=/tmp/x agent-hc ls", True), ("agent-delegate resources", False)):
         expect("[agent-host guard, broker] %s" % cmd, denied,
                hook_denies(brokered, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
-    expect("[agent-host] the installed guard policy turns the broker on", True,
+    # a host without the broker client (the Mac) keeps plain hc under the same policy
+    unbrokered = guard_entry(guard_policy("linux", [str(root)], hc_broker=str(root / "no-agent-hc")))
+    for cmd in ("hc ls", "hc run --bg --name t -- make test"):
+        expect("[agent-host guard, no broker client] %s" % cmd, False,
+               hook_denies(unbrokered, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    expect("[agent-host] the installed guard policy names the broker client", AGENT_HC,
            json.loads(GUARD_POLICY_FILE.read_text())["hc_broker"])
     # ~, $HOME and ${HOME} spellings run in --selftest (fake home); here the symlink fixtures
     for cmd in ("hc run -- cat values.yaml", "hc run --bg -- python3 values.yaml", "hc run -- bash -c 'cat values.yaml'",
@@ -1965,7 +1974,7 @@ def main():
     if args.check:
         return check()
     if args.write_guard_policy:
-        write(GUARD_POLICY_FILE, dump(guard_policy(args.os_name, hc_broker=True)))
+        write(GUARD_POLICY_FILE, dump(guard_policy(args.os_name, hc_broker=AGENT_HC)))
         return 0
     if args.install:
         install(args.install, args.profile, args.os_name, not args.no_sandbox, args.force,

@@ -87,7 +87,7 @@ that terminal is the caller. No match: refused. Every terminal the broker starts
 | `approved <name> -- <cmd>` | Runs an owner-approved command **outside** the sandbox | Must match `/etc/agent-broker/approved.json` (root-owned); the guard's argument and secret checks also run |
 | `agent ...` | Starts a worker via `agent-launch --subagent` (Pi) with the queue/placement logic of `agent-delegate` | Box placement only once box workers are sandboxed (see Constraints) |
 | `resources` | agents-box CPU/RAM/cores | read-only |
-| `read`, `wait`, `get`, `send`, `keys`, `interrupt`, `kill`, `rm` | The `hc` verb on one terminal | Only the caller's own children; `send` refused for anything else (no typing into the owner's shells) |
+| `read`, `wait`, `get`, `send`, `keys`, `interrupt`, `kill`, `rm` | The `hc` verb on one terminal | Exactly one terminal, the caller's own child (`read`/`wait`/`get` also itself). `send` also reaches an ancestor, so a worker can report to its parent, but only while an agent (not an interactive shell) is in front of it: no typing into the owner's shells |
 | `ls` | Live terminals | Filtered to the caller's own children |
 
 **Job sandbox profile** (nono profile `agent-job`, generated from `agent-base` and installed root-owned): write

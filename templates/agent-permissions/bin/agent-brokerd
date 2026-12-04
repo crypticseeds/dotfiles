@@ -55,6 +55,8 @@ AGENT_PROGRAMS = {"claude", "opencode", "omp", "codex", "pi", "agent-launch", "a
 APPROVED = {"docker": "/usr/bin/docker", "coderabbit": HOME + "/.local/bin/coderabbit",
             "gh": HOME + "/.local/bin/gh", "doppler": "/usr/bin/doppler"}
 VERBS = {"get", "read", "wait", "interrupt", "kill", "rm", "keys", "send"}
+VALUE_FLAGS = {"read": {"--lines", "-n"}, "wait": {"--timeout", "--output"}}  # flags that take a value, per verb
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
 LOCK = threading.Lock()
 
 
@@ -322,23 +324,35 @@ def op_verb(me, verb, args):
             raise Refused("wait --children waits on your own children only")
         return hc("wait", *args, me)
     at, skip = None, False
-    for i, a in enumerate(args):
+    for i, a in enumerate(args):  # exactly one terminal; send and keys then take their text or keys
         if skip:
             skip = False
-        elif a in ("--lines", "--timeout", "--output", "-n"):
+        elif a in VALUE_FLAGS.get(verb, ()):
             skip = True
         elif not a.startswith("-"):
+            if at is not None:
+                raise Refused("%s takes one terminal: agent-hc %s <terminal>" % (verb, verb))
             at = i
-            break
+            if verb in ("send", "keys"):
+                break
     if at is None:
         raise Refused("%s needs a terminal: agent-hc %s <terminal>" % (verb, verb))
     target = args[at]
     addr = resolve(target)
     down, up, _ = family(me)
-    if addr in down or (verb in ("get", "read", "wait") and addr == me) or (verb == "send" and addr in up):
+    if addr in down or (verb in ("get", "read", "wait") and addr == me) or (verb == "send" and addr in up
+                                                                            and runs_agent(addr)):
         return hc(verb, *args[:at], addr, *args[at + 1:])
     raise Refused("%s is not one of your terminals: you may %s only terminals you started%s"
-                  % (target, verb, " (and send to the ones that started you)" if verb == "send" else ""))
+                  % (target, verb, " (and send to the agent that started you, while it runs)" if verb == "send" else ""))
+
+
+def runs_agent(addr):
+    """True while something other than an interactive shell is in front: a report must never reach a bare shell."""
+    argv = ((hc_json("get", addr) or {}).get("foreground") or {}).get("argv") or []
+    if not argv:
+        return False
+    return not (os.path.basename(argv[0]).lstrip("-") in SHELLS and all(a.startswith("-") for a in argv[1:]))
 
 
 def op_ls(me):
