@@ -56,7 +56,7 @@ rules_herdr_app() {
 Herdr Core (herdr-app) hosts this session. Delegated agents and long or background jobs run as visible children, through agent-hc and agent-delegate: plain hc is not available to agents here. Your harness blocks its own subagent and background features here, and the error gives the command.
 - Delegated agent (subagent, scout, reviewer, implementer): agent-delegate --name <slug> --cwd <dir> --provider <anthropic|openai> --model <model> "<task>" (pi-box-delegation skill). Explicit model.
 - Test suite, build, server, watcher, local CI: agent-hc job --bg --name <job> --cwd <dir> -- <command> (sandboxed: writes only its folder; --on agents-box runs it there). Then agent-hc wait <job> and agent-hc read --lines 80 <job>.
-- gh, CodeRabbit reviews, doppler (outside the sandbox, checked): agent-hc approved [--bg --name <job>] -- <command>. docker works directly.
+- gh, CodeRabbit reviews, doppler, modal (outside the sandbox, checked): agent-hc approved [--bg --name <job>] -- <command>. docker works directly.
 - Never use run_in_background, a shell &, or the Agent/Task/Workflow tool for these. Quick commands (ls, cat, git status) stay normal tool calls.
 - Parallel work: each task gets its own worktree (git worktree add .worktrees/<slug> -b agent/<slug>, then agent-worktree-setup .worktrees/<slug>) and its own visible worker: agent-delegate --cwd .worktrees/<slug> .... Never cd into or edit files in another worktree yourself (refused); inspect and verify with git -C <worktree>, and commit verified work there.
 - You manage only the terminals you started (agent-hc ls, read, wait, send, kill, rm). Details: agent-hc help.

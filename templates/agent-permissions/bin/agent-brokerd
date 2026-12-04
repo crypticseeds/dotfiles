@@ -50,10 +50,10 @@ AGENT_PROGRAMS = {"claude", "opencode", "omp", "codex", "pi", "agent-launch", "a
                   "agent-hc", "hc", "herdr", "herdr-core", "nono"}
 # Run outside the sandbox through `approved`, each from its installed path (never a same-named file of the
 # caller's), after the guard's own checks for it (docker: no host mounts outside the repo, no privileged or
-# host-namespace flags; gh, doppler, coderabbit: the agent-host rules). Not modal: `modal run` executes the
-# project's own code, so it stays in the sandbox (agent-launch, with the agent token). Owner decision 2026-12-03.
+# host-namespace flags; gh, doppler, coderabbit, modal: the agent-host rules). modal: owner decision 2026-12-04
+# (`modal run` executes the project's code outside the sandbox with the owner's token; accepted).
 APPROVED = {"docker": "/usr/bin/docker", "coderabbit": HOME + "/.local/bin/coderabbit",
-            "gh": HOME + "/.local/bin/gh", "doppler": "/usr/bin/doppler"}
+            "gh": HOME + "/.local/bin/gh", "doppler": "/usr/bin/doppler", "modal": HOME + "/.local/bin/modal"}
 VERBS = {"get", "read", "wait", "interrupt", "kill", "rm", "keys", "send"}
 VALUE_FLAGS = {"read": {"--lines", "-n"}, "wait": {"--timeout", "--output"}}  # flags that take a value, per verb
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
@@ -353,7 +353,8 @@ def op_approved(me, info, args, cwd):
     opts, cmd = split_run(args, cwd)
     cmd = trusted(cmd)
     where = check_cwd(opts["cwd"], info)
-    guard_check(cmd, where)
+    names = {p: n for n, p in APPROVED.items()}  # the guard's patterns are written for the names (modal token info)
+    guard_check([names.get(a, a) for a in cmd], where)
     return hc(*run_args(me, opts), "--cwd", where, "--", *cmd)
 
 

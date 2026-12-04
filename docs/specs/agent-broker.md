@@ -30,7 +30,7 @@ bigger exit than `hc`.
 2. Agents keep their everyday workflow: run test suites, builds and dev servers as visible children; start other
    agents; read, wait on, message and stop their own children; check agents-box resources.
 3. The few jobs that need the outside today (`coderabbit review`, `gh run watch`, `doppler run` around one of
-   them) keep working, through an owner-approved list. `modal` runs inside the agent's own sandbox instead.
+   them) keep working, through an owner-approved list (gh, coderabbit, doppler, docker, modal; modal added by owner decision 2026-12-04).
 4. Agents cannot touch terminals they did not start: not the owner's shells, not another session's workers.
 
 ## Non-goals
