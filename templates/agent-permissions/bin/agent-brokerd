@@ -228,6 +228,8 @@ def op_job(me, info, args, cwd):
         raise Refused("~/.config/nono/profiles/default.json would change the job sandbox: the owner must remove it")
     jail = [NONO, "run", "--silent", "--no-rollback", "--no-diagnostics", "--profile", JOB_PROFILE,
             "--workdir", where, "--allow-cwd"]
+    if os.path.isfile(HOME + "/.gitconfig"):  # git treats an unreadable global config as fatal; read-only here
+        jail += ["--read-file", HOME + "/.gitconfig"]
     fence = protections(where)
     for path in tracked_conflicts(jail, where):  # read-only for the job, through the bwrap layer
         jail += ["--bypass-protection", path, "--read-file", path]
@@ -278,7 +280,44 @@ def protections(where):
                 path = os.path.join(root, f)
                 if os.path.exists(path):
                     out.extend(["--ro-bind", "/dev/null", path])
+    for path in live_config(where):
+        ro(path)
     return out + ["--"]
+
+
+CONFIG_ROOTS = (".claude", ".agents", ".codex", ".cursor", ".config", ".local/bin", ".omp", ".pi")
+SKIP_DIRS = {".git", "node_modules", "projects", "file-history", "shell-snapshots", "todos", "debug", "sessions",
+             "plugins", "cache", "Cache", "logs"}
+
+
+def live_config(where):
+    """Files and folders in `where` that home config links point at (in ~/dotfiles: the live settings, hooks,
+    routing hook and nono profiles of every agent). A job there must not rewrite what the agents run under."""
+    inside, found = os.path.realpath(where) + "/", set()
+
+    def take(link):
+        real = os.path.realpath(link)
+        if real.startswith(inside) and os.path.exists(real):
+            found.add(real)
+
+    for name in os.listdir(HOME):  # ~/.zshrc and friends
+        if os.path.islink(os.path.join(HOME, name)):
+            take(os.path.join(HOME, name))
+    for top in CONFIG_ROOTS:
+        base = os.path.join(HOME, top)
+        if os.path.islink(base):
+            take(base)
+            continue
+        for root, dirs, files in os.walk(base):
+            depth = root[len(base):].count("/")
+            for d in [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+                take(os.path.join(root, d))
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and depth < 4
+                       and not os.path.islink(os.path.join(root, d))]
+            for f in files:
+                if os.path.islink(os.path.join(root, f)):
+                    take(os.path.join(root, f))
+    return sorted(found)
 
 
 def guard_check(cmd, cwd):
