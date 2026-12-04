@@ -39,6 +39,9 @@
       "/var/lib/rancher/k3s/server/token",
       "/var/lib/rancher/k3s/server/node-token",
       "/var/lib/rancher/k3s/server/tls"
+    ],
+    "read": [
+      "~/.local/share/uv/python"
     ]
   },
   "environment": {

@@ -919,7 +919,8 @@ def agent_job_profile():
         "extends": base["extends"],
         "workdir": {"access": "readwrite"},
         "linux": {"af_unix_mediation": "pathname"},
-        "filesystem": base["filesystem"],
+        # read-only: uv's shared Pythons, which every project .venv links to
+        "filesystem": {**base["filesystem"], "read": ["~/.local/share/uv/python"]},
         "environment": {"deny_vars": base["environment"]["deny_vars"], "set_vars": {"AGENT_SANDBOX": "nono"}},
         "security": {"capability_elevation": False},
     }
