@@ -61,15 +61,28 @@ STACK_RULE = (
     "(stacks not enabled on the repository), stop and tell the user.")
 
 
+def broker():
+    """Agents reach Herdr Core through agent-hc (agent-brokerd) here, not plain hc (docs/specs/agent-broker.md)."""
+    return os.path.exists(os.environ.get("AGENT_HC_PATH", "/usr/local/bin/agent-hc"))
+
+
 def _hc_job(cwd, command):
     cmd = "<command>"
     if command and len(command) <= 300:
         cmd = "sh -c " + shlex.quote(command)
+    if broker():
+        return ("agent-hc job --bg --name <slug> --cwd %s -- %s (sandboxed; docker, gh and coderabbit: agent-hc "
+                "approved instead of job). Then agent-hc wait <slug> and agent-hc read --lines 80 <slug>"
+                % (shlex.quote(cwd or "<dir>"), cmd))
     return ("hc run --bg --name <slug> --cwd %s -- %s. Then hc wait <slug> and hc read --lines 80 <slug>"
             % (shlex.quote(cwd or "<dir>"), cmd))
 
 
 def _hc_agent(cwd):
+    if broker():
+        return ("agent-delegate --name <slug> --cwd %s --provider <anthropic|openai> --model <model> \"<task>\" "
+                "(pi-box-delegation skill). Then agent-hc wait --children any and agent-hc read --lines 80 <slug>"
+                % shlex.quote(cwd or "<dir>"))
     return ("hc run --bg --name <slug> --cwd %s <template-or-agent> \"<task>\" (check hc templates first, "
             "explicit model, interactive launch). Then hc wait <slug> and hc read --lines 80 <slug>"
             % shlex.quote(cwd or "<dir>"))
@@ -177,7 +190,7 @@ def goes_through_multiplexer(command):
     for w in words:
         if ENV_ASSIGN.match(w):
             continue
-        return os.path.basename(w) in ("hc", "herdr")
+        return os.path.basename(w) in ("hc", "herdr", "agent-hc", "agent-delegate")
     return False
 
 
@@ -346,11 +359,14 @@ def worktree_reason(tool, tool_input, cwd):
     for target in targets:
         root = worktree_root(target, cwd)
         if root and root != mine:
+            start = ("agent-delegate --name <slug> --cwd %s --provider <anthropic|openai> --model <model> \"<task>\""
+                     % shlex.quote(root) if broker() else
+                     "hc run --bg --name <slug> --cwd %s agent-launch --subagent <harness> -- <native args>"
+                     % shlex.quote(root))
             return ("%s is another worktree, so %s here is refused: its work belongs to a visible worker. Start one "
-                    "with hc run --bg --name <slug> --cwd %s agent-launch --subagent <harness> -- <native args> "
-                    "(explicit model; run agent-worktree-setup %s first for a new worktree). You may still inspect and "
-                    "verify with git -C %s (status, diff, log) and commit verified work there."
-                    % (root, what, shlex.quote(root), shlex.quote(root), shlex.quote(root)))
+                    "with %s (explicit model; run agent-worktree-setup %s first for a new worktree). You may still "
+                    "inspect and verify with git -C %s (status, diff, log) and commit verified work there."
+                    % (root, what, start, shlex.quote(root), shlex.quote(root)))
     return None
 
 

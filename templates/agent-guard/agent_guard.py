@@ -45,6 +45,7 @@ CREDITS_UNTIL = ""  # last day (YYYY-MM-DD) `coderabbit --use-credits` is allowe
 EXCLUDED = []       # the Claude sandbox's excludedCommands
 HOOKS_PATHS = {}    # repo dir -> the repo-local core.hooksPath its config may set
 EXPLAIN = True      # explain chains that run sandboxed (policy flag, and only for the claude harness)
+BROKER = ""         # agent-hc's path: where it is installed, agents reach Herdr Core only through it (plain hc refused)
 SECRET_RX = []
 SECRET_DIRS = set()
 SECRET_PRINT_PATTERNS = []  # command-line globs that print secrets (same semantics as the harness deny rules)
@@ -58,6 +59,8 @@ OUTSIDE = {"git", "gh", "pre-commit", "aws", "terraform", "tofu", "kubectl", "he
 OUTSIDE.add("git-in")
 # agent-delegate runs outside the sandbox too: no VAR= prefix may steer it (PYTHONPATH, PATH, XDG_RUNTIME_DIR)
 OUTSIDE.add("agent-delegate")
+# agent-hc (the broker client) too: what it asks for is checked by the broker, but no VAR= may steer it
+OUTSIDE.add("agent-hc")
 # Claude Code never exempts a git command with one of these global options from the sandbox
 GIT_REDIRECT = ("-C", "-c", "--git-dir", "--work-tree")
 GIT_READ_SUBS = {"status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame",
@@ -176,10 +179,11 @@ def _regex(glob):
 
 def set_policy(p):
     global SECRET_GLOBS, REPO_ROOTS, CREDITS_UNTIL, EXCLUDED, HOOKS_PATHS, EXPLAIN, SECRET_RX, SECRET_DIRS
-    global SECRET_PRINT_PATTERNS, SECRET_PRINT_RX
+    global SECRET_PRINT_PATTERNS, SECRET_PRINT_RX, BROKER
     SECRET_GLOBS, REPO_ROOTS = list(p["secret_globs"]), list(p["repo_roots"])
     CREDITS_UNTIL, EXCLUDED = p["coderabbit_credits_until"], list(p["excluded_commands"])
     HOOKS_PATHS, EXPLAIN = dict(p["hooks_paths"]), p["explain_sandboxed_chains"]
+    BROKER = p.get("hc_broker") or ""
     SECRET_RX = [_regex(g) for g in SECRET_GLOBS]
     SECRET_PRINT_PATTERNS = list(p["secret_print_patterns"])
     # `*` matches anything (also across spaces), the rest is literal, the whole line must match; case-insensitive
@@ -545,6 +549,12 @@ def check_segment(t, cwd, outside=False):
             deny("`%s` prints secrets (hc run starts it outside every sandbox)" % line)
     check_protected_writes(tool, args, cwd)
     # excluded too, but with no argument rules: PATH= and friends could still swap what runs outside the sandbox
+    if BROKER and tool in ("hc", "herdr-core") and os.path.exists(BROKER):
+        deny("plain hc is not available to agents here; agent-hc takes the same flags and the job is still a visible "
+             "child terminal. `hc run --bg --name N --cwd D -- CMD` -> `agent-hc job --bg --name N --cwd D -- CMD` "
+             "(gh, coderabbit, doppler, modal: `agent-hc approved --bg --name N --cwd D -- CMD`); an agent worker -> "
+             "`agent-delegate` (pi-box-delegation skill); `hc wait|read|send|kill|rm|ls` -> `agent-hc wait|read|...`. "
+             "Do not fall back to a shell &, nohup or your harness's background feature")
     if tool in ("hc", "herdr", "agent-clean"):
         steer = [e for e in env if not (ENV_OK.fullmatch(e) or e.startswith("HC_SESSION="))]
         if steer:
@@ -585,7 +595,7 @@ def check_segment(t, cwd, outside=False):
         for a in args:
             for uri in re.findall(r"file://([^\"'\s?#]+)", a):
                 check_args(tool, [urllib.parse.unquote(uri)], cwd)
-    if tool in ("pre-commit", "coderabbit", "opencode", "omp", "agent-delegate"):
+    if tool in ("pre-commit", "coderabbit", "opencode", "omp", "agent-delegate", "agent-hc"):
         return
     pos = positionals(tool, args)
     one, two = pos[:1], " ".join(pos[:2])

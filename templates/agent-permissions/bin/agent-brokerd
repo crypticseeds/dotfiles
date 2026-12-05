@@ -1,0 +1,522 @@
+#!/usr/bin/python3 -I
+"""agent-brokerd: Herdr Core for agents, without a way out of the sandbox (docs/specs/agent-broker.md).
+
+A user service. It alone talks to the Core socket on agents' behalf; agents reach it through `agent-hc` (root-owned:
+an excluded command for Claude, a single socket grant under nono). It does a fixed set of things, for the terminal it
+finds the caller in, and only to that terminal's own children:
+
+  whoami [--pid]                  the caller's terminal (--pid: its root process)
+  ls | templates                  its children (all of them, finished too) | Core's templates
+  get|read|wait|interrupt|kill|rm|keys <t> [hc args]   one of its own children (wait --children: its own)
+  send <t> <text>                 to its own children, or up to its parents (reports)
+  job [--name N] [--cwd D] [--bg] [--timeout S] [--on agents-box] -- <cmd>
+                                  a test suite, build or server: sandboxed (nono, agent-job profile) on this machine;
+                                  as is on agents-box, a worker node the owner chose to leave unsandboxed (stopping
+                                  the caller's child stops it there too). Jobs here get agent-launch's protections:
+                                  git hooks and config read-only, dotenv files masked
+  exec -- <cmd> | file read|write|edit <path> [...]   on agents-box
+  approved [--name N] [--cwd D] [--bg] [--timeout S] -- <cmd>
+                                  a program on the approved list (from its installed path), outside the sandbox, after
+                                  the agent guard's checks; doppler run only around another approved program
+  delegate <agent-delegate args>  start a worker (agent-delegate's queue and placement)
+
+Who is asking comes from the kernel (SO_PEERCRED), never from the request: the caller's process ancestry up to the
+root process of a live Core terminal, confirmed by Core. Every refusal says what to do instead.
+"""
+import json
+import os
+import pwd
+import re
+import shlex
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import threading
+
+HOME = pwd.getpwuid(os.getuid()).pw_dir
+HC = HOME + "/.local/bin/hc"
+NONO = HOME + "/.local/bin/nono"
+SOCKET = "/run/user/%d/agent-broker.sock" % os.getuid()
+JOB_PROFILE = "/etc/agent-broker/agent-job.json"
+DELEGATE = "/usr/local/lib/agent-broker/agent-delegate"
+GUARD_DIR = "/usr/local/lib/agent-guard"
+BOX = "agents-box"
+# Where a job or a worker may write: the repo roots, worktrees, notes and OSS checkouts, and the caller's own repo.
+WORK_ROOTS = [HOME + "/REPOS", HOME + "/.herdr/worktrees", HOME + "/notes", HOME + "/oss"]
+# Started as a job, these would be an agent outside agent-delegate's limits.
+AGENT_PROGRAMS = {"claude", "opencode", "omp", "codex", "pi", "agent-launch", "agent-env", "agent-delegate",
+                  "agent-hc", "hc", "herdr", "herdr-core", "nono"}
+# Run outside the sandbox through `approved`, each from its installed path (never a same-named file of the
+# caller's), after the guard's own checks for it (docker: no host mounts outside the repo, no privileged or
+# host-namespace flags; gh, doppler, coderabbit, modal: the agent-host rules). modal: owner decision 2026-12-04
+# (`modal run` executes the project's code outside the sandbox with the owner's token; accepted).
+APPROVED = {"docker": "/usr/bin/docker", "coderabbit": HOME + "/.local/bin/coderabbit",
+            "gh": HOME + "/.local/bin/gh", "doppler": "/usr/bin/doppler", "modal": HOME + "/.local/bin/modal"}
+VERBS = {"get", "read", "wait", "interrupt", "kill", "rm", "keys", "send"}
+VALUE_FLAGS = {"read": {"--lines", "-n"}, "wait": {"--timeout", "--output"}}  # flags that take a value, per verb
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh"}
+LOCK = threading.Lock()
+
+
+class Refused(Exception):
+    pass
+
+
+def hc(*args, timeout=None, stdin=None):
+    try:
+        return subprocess.run([HC, *args], capture_output=True, text=True, timeout=timeout, input=stdin)
+    except subprocess.TimeoutExpired:
+        raise Refused("hc %s took too long" % args[0])
+
+
+def hc_json(*args):
+    r = hc(*args, "--json", timeout=30)
+    if r.returncode:
+        return None
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return None
+
+
+# ---- who is asking -------------------------------------------------------------------------------------------
+
+def parent_pid(pid):
+    with open("/proc/%d/stat" % pid) as f:
+        return int(f.read().rsplit(")", 1)[1].split()[1])
+
+
+def terminal_id(pid):
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if b"=" in v)
+        return env.get(b"HC_TERMINAL_ID", b"").decode() or None
+    except OSError:
+        return None
+
+
+def caller_of(conn):
+    pid, uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != os.getuid():
+        raise Refused("only this user's agents may ask")
+    for _ in range(64):
+        if pid <= 1:
+            break
+        tid = terminal_id(pid)
+        if tid:
+            info = hc_json("get", tid)
+            # The variable alone proves nothing (anyone can set it): the process must BE that terminal's root.
+            if info and info.get("pid") == pid and info.get("state") == "live":
+                return info
+        try:
+            pid = parent_pid(pid)
+        except (OSError, ValueError, IndexError):
+            break
+    raise Refused("agent-hc works only from inside a Herdr Core terminal")
+
+
+# ---- whose terminal is it ------------------------------------------------------------------------------------
+
+def terminals():
+    data = hc_json("ls", "--all") or {}
+    return data.get("terminals", [])
+
+
+def family(me):
+    """The caller's descendants and ancestors, by address (Core records every terminal's parent)."""
+    rows = terminals()
+    parent = {t["address"]: t.get("parent") for t in rows}
+    kids = {}
+    for addr, p in parent.items():
+        if p:
+            kids.setdefault(p, []).append(addr)
+    down, todo = set(), [me]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in down:
+                down.add(k)
+                todo.append(k)
+    up, cur = set(), parent.get(me)
+    while cur and cur not in up:
+        up.add(cur)
+        cur = parent.get(cur)
+    return down, up, rows
+
+
+def resolve(target):
+    info = hc_json("get", target)
+    if not info:
+        raise Refused("no terminal %s" % target)
+    return info["address"]
+
+
+# ---- where may it run ----------------------------------------------------------------------------------------
+
+def git_top(path):
+    r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def check_cwd(cwd, me_info):
+    real = os.path.realpath(cwd or "")
+    if not os.path.isdir(real):
+        raise Refused("--cwd %s is not a directory" % cwd)
+    roots = list(WORK_ROOTS)
+    own = (me_info.get("foreground") or {}).get("cwd") or me_info.get("cwd")
+    top = own and git_top(own)
+    if top:
+        roots.append(top)
+    if not any(real == os.path.realpath(r) or real.startswith(os.path.realpath(r) + "/") for r in roots):
+        raise Refused("%s is outside the folders agents work in (%s, and your own repo): use a checkout or "
+                      "worktree there" % (cwd, ", ".join(r.replace(HOME, "~") for r in roots)))
+    return real
+
+
+def split_run(args, client_cwd, allow_on=False):
+    """[--name N] [--cwd D] [--bg] [--timeout S] [--on agents-box] -- <cmd> (also without the --)."""
+    opts = {"name": None, "cwd": None, "bg": False, "timeout": None, "on": None}
+    i = 0
+    while i < len(args) and args[i] != "--" and args[i].startswith("--"):
+        a = args[i]
+        if a == "--bg":
+            opts["bg"] = True
+        elif a in ("--name", "--cwd", "--timeout", "--on") and i + 1 < len(args):
+            opts[a[2:]] = args[i + 1]
+            i += 1
+        else:
+            raise Refused("unknown option %s" % a)
+        i += 1
+    cmd = args[i + 1:] if i < len(args) and args[i] == "--" else args[i:]
+    if not cmd:
+        raise Refused("nothing to run: agent-hc job [--name N] [--cwd D] [--bg] -- <command>")
+    if opts["on"] not in (None, BOX) or (opts["on"] and not allow_on):
+        raise Refused("--on: only %s, and only for job" % BOX)
+    if not opts["on"]:  # on agents-box, no --cwd means that machine's home
+        opts["cwd"] = os.path.join(client_cwd, opts["cwd"]) if opts["cwd"] else client_cwd
+    return opts, cmd
+
+
+def run_args(me, opts):
+    out = ["run", "--parent", me]
+    for k in ("name", "timeout", "on"):
+        if opts[k]:
+            out += ["--" + k, opts[k]]
+    if opts["bg"]:
+        out.append("--bg")
+    return out
+
+
+# ---- operations ----------------------------------------------------------------------------------------------
+
+def op_job(me, info, args, cwd):
+    opts, cmd = split_run(args, cwd, allow_on=True)
+    if len(cmd) == 1 and " " in cmd[0]:
+        cmd = ["sh", "-c", cmd[0]]
+    if os.path.basename(cmd[0]) in AGENT_PROGRAMS:
+        raise Refused("%s starts an agent or controls Herdr: use agent-delegate (pi-box-delegation skill)" % cmd[0])
+    if opts["on"]:  # agents-box: a worker node, unsandboxed by the owner's choice; cwd is that machine's.
+        # Core cannot give a terminal there a parent here, so the caller's child is a local terminal that runs it
+        # there and lasts as long as it does.
+        # A login shell there: the box's Core starts programs without a PATH search.
+        relay = ["/usr/bin/python3", "-I", os.path.realpath(__file__), "--box-run", opts["cwd"] or "", "--"]
+        return hc(*run_args(me, {**opts, "on": None}), "--", *relay, *cmd)
+    where = check_cwd(opts["cwd"], info)
+    # The job profile extends nono's built-in `default`; a user profile of that name would replace it.
+    if os.path.exists(HOME + "/.config/nono/profiles/default.json"):
+        raise Refused("~/.config/nono/profiles/default.json would change the job sandbox: the owner must remove it")
+    jail = [NONO, "run", "--silent", "--no-rollback", "--no-diagnostics", "--profile", JOB_PROFILE,
+            "--workdir", where, "--allow-cwd"]
+    if os.path.isfile(HOME + "/.gitconfig"):  # git treats an unreadable global config as fatal; read-only here
+        jail += ["--read-file", HOME + "/.gitconfig"]
+    fence = protections(where)
+    for path in tracked_conflicts(jail, where):  # read-only for the job, through the bwrap layer
+        jail += ["--bypass-protection", path, "--read-file", path]
+        fence[-1:-1] = ["--ro-bind", path, path]
+    return hc(*run_args(me, opts), "--cwd", where, "--", *fence, *jail, "--", *cmd)
+
+
+def tracked_conflicts(jail, where):
+    """Files nono protects by default that lie inside the job's folder (in ~/dotfiles, ~/.zshrc's target): nono will
+    not start there (Landlock cannot deny inside an allowed folder). A file the repo tracks is no secret, so it is
+    let through nono and made read-only by the bwrap layer; anything else keeps the job from starting."""
+    dry = subprocess.run([*jail, "--dry-run", "--", "true"], capture_output=True, text=True, timeout=60)
+    found = re.findall(r"deny '([^']+)' overlaps allowed parent", dry.stderr)
+    for path in found:
+        tracked = subprocess.run(["git", "-C", os.path.dirname(path), "ls-files", "--error-unmatch", path],
+                                 capture_output=True, text=True).returncode == 0
+        if not (tracked and (path + "/").startswith(where.rstrip("/") + "/")):
+            raise Refused("nono protects %s inside %s and it is not a file the repo tracks: run the job in another "
+                          "folder" % (path, where))
+    return found
+
+
+def protections(where):
+    """bwrap around nono, as agent-launch does: git hooks and config read-only (they act outside the sandbox later),
+    agent config read-only, dotenv files masked. Landlock cannot deny inside the writable folder, a mount can."""
+    out = ["/usr/bin/bwrap", "--unshare-user", "--disable-userns", "--bind", "/", "/", "--dev-bind", "/dev", "/dev"]
+    ro = lambda p: out.extend(["--ro-bind", p, p]) if os.path.exists(p) else None
+    git = subprocess.run(["git", "-C", where, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
+                          "--show-toplevel"], capture_output=True, text=True)
+    if git.returncode == 0:
+        git_dir, common, top = git.stdout.split("\n")[:3]
+        ro(common + "/hooks")
+        ro(common + "/config")
+        for conf in {git_dir + "/config.worktree", common + "/config.worktree"}:
+            ro(conf)
+        hooks = subprocess.run(["git", "-C", where, "config", "--type=path", "--get", "core.hooksPath"],
+                               capture_output=True, text=True).stdout.strip()
+        if hooks and hooks != "/dev/null":
+            ro(hooks if hooks.startswith("/") else os.path.join(top, hooks))
+        if os.path.isfile(top + "/.git"):
+            ro(top + "/.git")
+        for name in (".claude", ".mcp.json", "opencode.json", ".omp", ".envrc"):
+            ro(os.path.join(top, name))
+    for root, dirs, files in os.walk(where):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
+        for f in files:
+            if (f == ".env" or f.startswith(".env.")) and f not in (".env.example", ".env.example.bak"):
+                path = os.path.join(root, f)
+                if os.path.exists(path):
+                    out.extend(["--ro-bind", "/dev/null", path])
+    for path in live_config(where):
+        ro(path)
+    return out + ["--"]
+
+
+CONFIG_ROOTS = (".claude", ".agents", ".codex", ".cursor", ".config", ".local/bin", ".omp", ".pi")
+SKIP_DIRS = {".git", "node_modules", "projects", "file-history", "shell-snapshots", "todos", "debug", "sessions",
+             "plugins", "cache", "Cache", "logs"}
+
+
+def live_config(where):
+    """Files and folders in `where` that home config links point at (in ~/dotfiles: the live settings, hooks,
+    routing hook and nono profiles of every agent). A job there must not rewrite what the agents run under."""
+    inside, found = os.path.realpath(where) + "/", set()
+
+    def take(link):
+        real = os.path.realpath(link)
+        if real.startswith(inside) and os.path.exists(real):
+            found.add(real)
+
+    for name in os.listdir(HOME):  # ~/.zshrc and friends
+        if os.path.islink(os.path.join(HOME, name)):
+            take(os.path.join(HOME, name))
+    for top in CONFIG_ROOTS:
+        base = os.path.join(HOME, top)
+        if os.path.islink(base):
+            take(base)
+            continue
+        for root, dirs, files in os.walk(base):
+            depth = root[len(base):].count("/")
+            for d in [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+                take(os.path.join(root, d))
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and depth < 4
+                       and not os.path.islink(os.path.join(root, d))]
+            for f in files:
+                if os.path.islink(os.path.join(root, f)):
+                    take(os.path.join(root, f))
+    return sorted(found)
+
+
+def guard_check(cmd, cwd):
+    with LOCK:  # the guard keeps its policy in module globals
+        if GUARD_DIR not in sys.path:
+            sys.path.insert(0, GUARD_DIR)
+        import agent_guard
+        try:
+            agent_guard.load_policy()
+            agent_guard.check_command(shlex.join(cmd), cwd, explain=False, outside=True)
+        except agent_guard.Denied as e:
+            raise Refused(str(e))
+
+
+def trusted(cmd, nested=False):
+    """cmd with its program replaced by the approved program's installed path; refused otherwise."""
+    name = cmd[0]
+    path = APPROVED.get(name) or next((p for p in APPROVED.values() if p == name), None)
+    if not path or (nested and path == APPROVED["doppler"]):
+        raise Refused("%s is not on the approved list (%s, by name or installed path). Tests, builds and servers go "
+                      "through `agent-hc job`, which runs them sandboxed" % (name, ", ".join(sorted(APPROVED))))
+    cmd = [path, *cmd[1:]]
+    if path == APPROVED["doppler"] and "run" in cmd[1:cmd.index("--") if "--" in cmd else len(cmd)]:
+        # The secret goes to what runs after --: only another approved program, never the caller's own script.
+        if "--" not in cmd or not cmd[cmd.index("--") + 1:]:
+            raise Refused("doppler run only as doppler run --only-secrets NAME -- <docker|gh|coderabbit ...>")
+        i = cmd.index("--")
+        cmd = cmd[:i + 1] + trusted(cmd[i + 1:], nested=True)
+    return cmd
+
+
+def op_approved(me, info, args, cwd):
+    opts, cmd = split_run(args, cwd)
+    cmd = trusted(cmd)
+    where = check_cwd(opts["cwd"], info)
+    names = {p: n for n, p in APPROVED.items()}  # the guard's patterns are written for the names (modal token info)
+    guard_check([names.get(a, a) for a in cmd], where)
+    return hc(*run_args(me, opts), "--cwd", where, "--", *cmd)
+
+
+def op_verb(me, verb, args):
+    if verb == "wait" and "--children" in args:
+        if any(a for a in args if not a.startswith("-") and a not in ("any", "all") and not a.isdigit()):
+            raise Refused("wait --children waits on your own children only")
+        return hc("wait", *args, me)
+    at, skip = None, False
+    for i, a in enumerate(args):  # exactly one terminal; send and keys then take their text or keys
+        if skip:
+            skip = False
+        elif a in VALUE_FLAGS.get(verb, ()):
+            skip = True
+        elif not a.startswith("-"):
+            if at is not None:
+                raise Refused("%s takes one terminal: agent-hc %s <terminal>" % (verb, verb))
+            at = i
+            if verb in ("send", "keys"):
+                break
+    if at is None:
+        raise Refused("%s needs a terminal: agent-hc %s <terminal>" % (verb, verb))
+    target = args[at]
+    addr = resolve(target)
+    down, up, _ = family(me)
+    if addr in down or (verb in ("get", "read", "wait") and addr == me) or (verb == "send" and addr in up
+                                                                            and runs_agent(addr)):
+        return hc(verb, *args[:at], addr, *args[at + 1:])
+    raise Refused("%s is not one of your terminals: you may %s only terminals you started%s"
+                  % (target, verb, " (and send to the agent that started you, while it runs)" if verb == "send" else ""))
+
+
+def runs_agent(addr):
+    """True while something other than an interactive shell is in front: a report must never reach a bare shell."""
+    argv = ((hc_json("get", addr) or {}).get("foreground") or {}).get("argv") or []
+    if not argv:
+        return False
+    return not (os.path.basename(argv[0]).lstrip("-") in SHELLS and all(a.startswith("-") for a in argv[1:]))
+
+
+def op_ls(me):
+    down, _, rows = family(me)
+    mine = [t for t in rows if t["address"] in down]
+    return subprocess.CompletedProcess([], 0, json.dumps({"terminals": mine}, indent=1) + "\n", "")
+
+
+def op_delegate(me, info, args, cwd):
+    out, i = [], 0
+    while i < len(args):  # --cwd D and --cwd=D: each checked and passed on resolved; argparse keeps the last
+        a = args[i]
+        if a == "--cwd" and i + 1 < len(args):
+            out += ["--cwd", check_cwd(os.path.join(cwd, args[i + 1]), info)]
+            i += 2
+            continue
+        if a.startswith("--cwd="):
+            out.append("--cwd=" + check_cwd(os.path.join(cwd, a[6:]), info))
+        else:
+            out.append(a)
+        i += 1
+    args = out
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LANG", "XDG_RUNTIME_DIR") if k in os.environ}
+    env.update(PATH="/usr/local/bin:/usr/bin:/bin:" + HOME + "/.local/bin", HC_TERMINAL_ID=me)
+    return subprocess.run(["/usr/bin/python3", "-I", DELEGATE, *args], capture_output=True, text=True,
+                          env=env, cwd=os.path.realpath(cwd) if os.path.isdir(cwd or "") else HOME, timeout=120)
+
+
+def handle(req, conn):
+    info = caller_of(conn)
+    me = info["address"]
+    op, args, cwd = req.get("op"), [str(a) for a in req.get("args", [])], req.get("cwd") or HOME
+    if op == "whoami":
+        return subprocess.CompletedProcess([], 0, "%s\n" % (info.get("pid") if args == ["--pid"] else me), "")
+    if op == "ls":
+        return op_ls(me)
+    if op == "templates":
+        return hc("templates")
+    if op in VERBS:
+        return op_verb(me, op, args)
+    if op == "job":
+        return op_job(me, info, args, cwd)
+    if op == "approved":
+        return op_approved(me, info, args, cwd)
+    if op in ("exec", "file") and any(a == "--on" or a.startswith("--on=") for a in
+                                      (args[:args.index("--")] if "--" in args else args)):
+        raise Refused("%s always runs on %s: leave out --on" % (op, BOX))
+    if op == "exec":
+        cmd = args[args.index("--") + 1:] if "--" in args else args
+        return hc("exec", "--on", BOX, "--", *cmd, stdin=req.get("stdin"), timeout=620)
+    if op == "file":
+        return hc("file", *args[:1], "--on", BOX, *args[1:], stdin=req.get("stdin"), timeout=120)
+    if op == "delegate":
+        return op_delegate(me, info, args, cwd)
+    raise Refused("unknown operation %r: run agent-hc help" % op)
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            line = self.rfile.readline(4 * 1024 * 1024)
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("not an object")
+            r = handle(req, self.connection)
+            out = {"code": r.returncode, "stdout": r.stdout or "", "stderr": r.stderr or ""}
+        except Refused as e:
+            out = {"code": 9, "stdout": "", "stderr": "agent-hc: %s\n" % e}
+        except Exception as e:  # never kill the service for one bad request
+            out = {"code": 1, "stdout": "", "stderr": "agent-hc: broker error: %s: %s\n" % (type(e).__name__, e)}
+        self.wfile.write((json.dumps(out) + "\n").encode())
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+def box_run(cwd, cmd):
+    """The caller's local child for a job on agents-box: starts it there, and stops it there when this terminal is
+    stopped or its owner ends (Core cannot parent a terminal there to one here). Prints its output, keeps its exit."""
+    import signal
+    r = hc("run", "--on", BOX, "--no-parent", "--bg", "--json", *(["--cwd", cwd] if cwd else []), "--",
+           "/bin/sh", "-lc", 'exec "$@"', "sh", *cmd)  # a login shell: the box's Core starts programs without a PATH
+    if r.returncode:
+        sys.stderr.write(r.stderr or r.stdout)
+        return r.returncode
+    remote = json.loads(r.stdout)["address"]
+    print("on %s as %s" % (BOX, remote), flush=True)
+
+    def stop(*_):
+        hc("kill", remote, timeout=30)
+        sys.exit(130)
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, stop)
+    while True:
+        w = hc("wait", remote, "--timeout", "600", "--json")
+        out = json.loads(w.stdout or "{}") if w.returncode == 0 else {}
+        if out.get("reason") == "exit" or w.returncode not in (0, 124):
+            sys.stdout.write(hc("read", remote, "--lines", "200").stdout)
+            return out.get("exit_code") or (0 if out.get("reason") == "exit" else 1)
+
+
+def main(argv):
+    global SOCKET, JOB_PROFILE, DELEGATE, GUARD_DIR
+    if argv[:1] == ["--box-run"] and len(argv) >= 4 and argv[2] == "--":
+        sys.exit(box_run(argv[1], argv[3:]))
+    it = iter(argv)
+    for a in it:  # test instances only: the service unit passes none
+        if a == "--socket":
+            SOCKET = next(it)
+        elif a == "--job-profile":
+            JOB_PROFILE = next(it)
+        elif a == "--delegate":
+            DELEGATE = next(it)
+        elif a == "--guard-dir":
+            GUARD_DIR = next(it)
+    os.umask(0o077)
+    try:
+        os.unlink(SOCKET)
+    except FileNotFoundError:
+        pass
+    with Server(SOCKET, Handler) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

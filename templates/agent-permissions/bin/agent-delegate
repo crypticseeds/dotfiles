@@ -148,7 +148,7 @@ def main():
     if os.sys.argv[1:] == ["resources"]:
         resources()
         return
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)  # the broker checks --cwd: no --cw spelling may dodge it
     parser.add_argument("--name", required=True)
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--box-cwd")
@@ -191,6 +191,8 @@ def main():
             time.sleep(INTERVAL)
     while True:
         result = hc("wait", "--timeout", "15", "--json", child)
+        if result.returncode == 3:  # not_found: the worker was already removed
+            raise SystemExit(0)
         if result.returncode:
             raise SystemExit(result.stderr or result.stdout)
         outcome = json.loads(result.stdout)

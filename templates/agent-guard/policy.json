@@ -12,7 +12,8 @@
     "uses it; opencode and omp calls never get these explanations.",
     "secret_print_patterns: command-line globs (`*` = anything, case-insensitive) the guard denies inside",
     "`hc run`, which runs outside every sandbox where the harness deny rules see only `hc`; generated from",
-    "SECRET_PRINT_BASH in generate.py (the secret-printing part of DENY_BASH)."
+    "SECRET_PRINT_BASH in generate.py (the secret-printing part of DENY_BASH).",
+    "hc_broker: agent-hc's path; where that file exists, agents reach Herdr Core only through it (bin/agent-brokerd) and plain hc is refused. Hosts without it keep plain hc."
   ],
   "secret_globs": [
     "~/.ssh/id_*",
@@ -123,7 +124,7 @@
     "git-in *",
     "pre-commit *",
     "herdr *",
-    "hc *",
+    "agent-hc *",
     "kubectl *",
     "helm *",
     "agent-clean",
@@ -138,6 +139,7 @@
     "~/REPOS/tfl-journey-expense-calculator": ".husky/_"
   },
   "explain_sandboxed_chains": true,
+  "hc_broker": "/usr/local/bin/agent-hc",
   "secret_print_patterns": [
     "env",
     "printenv",
