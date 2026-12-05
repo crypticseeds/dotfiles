@@ -242,6 +242,10 @@ longer its source: it only calls the installed script, and `--check` runs the re
   unsandboxed, so herdr is a full sandbox escape for a determined agent.
 - `hc *` outside the sandbox: Herdr Core can start and clean up child terminals, but `hc run` likewise
   starts commands outside the sandbox. Run each `hc` command on its own; the guard rejects chains and redirects.
+  Where `/usr/local/bin/agent-hc` is installed (agents-pi), agents get `agent-hc *` instead and plain `hc` is
+  refused: `agent-hc job --bg --name N --cwd D -- CMD` replaces `hc run --bg ... -- CMD` (sandboxed, still a
+  visible child), `agent-hc approved` runs gh, coderabbit, doppler and modal outside the sandbox, and
+  `agent-delegate` starts workers (docs/specs/agent-broker.md).
 - `opencode *` and `omp *` outside the sandbox (sandboxed, opencode cannot write its log or reach its
   service on localhost; omp cannot write `~/.omp` or reach its model APIs; verified 2026-10-31): Claude can
   start, message and read workers. Same escape as herdr: a worker is a full agent under its own harness's

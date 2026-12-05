@@ -550,8 +550,11 @@ def check_segment(t, cwd, outside=False):
     check_protected_writes(tool, args, cwd)
     # excluded too, but with no argument rules: PATH= and friends could still swap what runs outside the sandbox
     if BROKER and tool in ("hc", "herdr-core") and os.path.exists(BROKER):
-        deny("plain hc is not available to agents here: use agent-hc (agent-hc help), which runs jobs sandboxed "
-             "and lets you manage the terminals you started; agent-delegate starts workers")
+        deny("plain hc is not available to agents here; agent-hc takes the same flags and the job is still a visible "
+             "child terminal. `hc run --bg --name N --cwd D -- CMD` -> `agent-hc job --bg --name N --cwd D -- CMD` "
+             "(gh, coderabbit, doppler, modal: `agent-hc approved --bg --name N --cwd D -- CMD`); an agent worker -> "
+             "`agent-delegate` (pi-box-delegation skill); `hc wait|read|send|kill|rm|ls` -> `agent-hc wait|read|...`. "
+             "Do not fall back to a shell &, nohup or your harness's background feature")
     if tool in ("hc", "herdr", "agent-clean"):
         steer = [e for e in env if not (ENV_OK.fullmatch(e) or e.startswith("HC_SESSION="))]
         if steer:
