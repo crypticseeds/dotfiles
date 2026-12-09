@@ -21,7 +21,11 @@
       "~/.coderabbit/logs",
       "~/.cache/agent-usage",
       "~/go/pkg",
-      "~/.cache/go-build"
+      "~/.cache/go-build",
+      "~/.npm",
+      "~/.cargo/registry",
+      "~/.cargo/git",
+      "~/.cache/ms-playwright"
     ],
     "deny": [
       "~/.doppler",
@@ -41,7 +45,16 @@
       "/var/lib/rancher/k3s/server/tls"
     ],
     "read": [
-      "~/.local/share/uv/python"
+      "~/.local/share/uv/python",
+      "~/.local/share/uv/tools",
+      "~/.local/go",
+      "~/.hermes/node",
+      "~/.local/lib/node_modules",
+      "~/.cargo/bin",
+      "~/.rustup",
+      "~/.bun/bin",
+      "~/.gitconfig",
+      "~/.config/git"
     ]
   },
   "environment": {

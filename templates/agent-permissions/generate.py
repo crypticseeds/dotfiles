@@ -238,6 +238,10 @@ ALLOWED_DOMAINS = [
     "production.cloudflare.docker.com", "quay.io", "registry.fedoraproject.org",
     # Modal: API (gRPC), and web endpoints served by `modal serve` / `modal deploy`
     "*.modal.com", "*.modal.run",
+    # Langfuse traces and model APIs for evals run from sandboxed code (owner decision 2026-12-05); Hugging Face
+    # serves model and dataset files from *.huggingface.co and *.hf.co
+    "cloud.langfuse.com", "us.cloud.langfuse.com", "api.anthropic.com", "api.openai.com",
+    "huggingface.co", "*.huggingface.co", "*.hf.co",
 ]
 # Run outside the sandbox. They still go through the permission rules above, which is where the
 # secret guardrails live. Two reasons:
@@ -732,10 +736,13 @@ AGENT_HOST_DENY_BASH = [
 # Docker work (owner decision 2026-11-02), Claude on the agent host only: these deny rules are lifted and
 # the guard decides instead. run: no --privileged/--cap-add/--device/host namespaces/--security-opt/
 # --volumes-from/host env copies (-e NAME), bind mounts only inside the current repo or worktree;
-# build: no --secret/--ssh/host outputs; explicit rm/rmi/volume rm/stop/kill; `builder prune` is the
-# only prune. opencode and omp (no guard) keep them denied.
+# build: no --secret/--ssh/host outputs; explicit rm/rmi/volume rm/stop/kill; start/restart, every prune and
+# compose up/down (2026-12-05; compose files get the run/build checks). opencode and omp (no guard) keep them denied.
 AGENT_HOST_DOCKER_GUARDED = ["docker run", "docker build", "docker buildx", "docker volume rm", "docker rm -f",
-                             "docker create", "docker exec", "docker cp"]
+                             "docker create", "docker exec", "docker cp",
+                             # owner decision 2026-12-05: lifecycle and pruning; the guard checks compose files
+                             # and allows inspect only with a --format that leaves out the environment
+                             "docker inspect", "docker system prune", "docker compose down *-v*"]
 # Claude only (opencode and omp have no sandbox or guard hook, so they keep prompting): every Bash
 # command not denied runs. Nobody is there to answer a prompt. The deny rules still win, the
 # sandbox read-deny still hides the secret stores, and the guard hook covers what globs cannot.
@@ -908,6 +915,16 @@ def agent_host_guard_hook():
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": GUARD_COMMAND, "timeout": 30}]}
 
 
+# Toolchains agents' jobs and sessions run (owner decision 2026-12-05): read-only, so binaries can't be changed;
+# only their own subfolders where the parent holds credentials (~/.hermes/auth.json). Mirrored by hand in
+# zsh/.config/nono/profiles/pi-agent-host.json for agent-launch sessions.
+TOOLCHAIN_READ = ["~/.local/share/uv/python", "~/.local/share/uv/tools", "~/.local/go", "~/.hermes/node",
+                  "~/.local/lib/node_modules", "~/.cargo/bin", "~/.rustup", "~/.bun/bin", "~/.gitconfig",
+                  "~/.config/git"]
+# Package caches they write (agent-base already grants uv, pnpm, pre-commit, go)
+TOOLCHAIN_CACHES = ["~/.npm", "~/.cargo/registry", "~/.cargo/git", "~/.cache/ms-playwright"]
+
+
 def agent_job_profile():
     base = json.loads(AGENT_BASE_PROFILE.read_text())
     return {
@@ -919,8 +936,9 @@ def agent_job_profile():
         "extends": base["extends"],
         "workdir": {"access": "readwrite"},
         "linux": {"af_unix_mediation": "pathname"},
-        # read-only: uv's shared Pythons, which every project .venv links to
-        "filesystem": {**base["filesystem"], "read": ["~/.local/share/uv/python"]},
+        # toolchains read-only (project .venvs link to uv's Pythons), package caches writable
+        "filesystem": {**base["filesystem"], "allow": base["filesystem"]["allow"] + TOOLCHAIN_CACHES,
+                       "read": TOOLCHAIN_READ},
         "environment": {"deny_vars": base["environment"]["deny_vars"], "set_vars": {"AGENT_SANDBOX": "nono"}},
         "security": {"capability_elevation": False},
     }
@@ -1277,6 +1295,7 @@ AGENT_HOST_SECRET = [
     ("GIT_SSH_COMMAND=x git push origin feat/x", "clean", False),
     ("doppler run --only-secrets X -- python3 -c 'import os'", "clean", False),
     ("doppler run --only-secrets X -- bash -c 'echo $X'", "clean", False),
+    ("doppler run --command 'env -0'", "clean", True), ("doppler run -- sh -c 'pnpm build && env'", "clean", True),
     ("aws s3 ls --endpoint-url https://x", "clean", True), ("kubectl get pods --kubeconfig ./k", "clean", False),
     ("docker run -v /home/ai:/h alpine ls", "clean", False),
     ("coderabbit review --agent -c values.yaml", "link", True),
@@ -1659,8 +1678,8 @@ def check():
     omp_rules = load_omp(HERE / "agent-host/omp-config.yml")
     expect("[agent-host opencode] unlisted commands prompt", "ask", dict(oc_rules)["*"])
     for cmd in SECRET_PRINTING + DESTRUCTIVE:
-        if cmd == "docker volume rm v":  # explicit volume removal is allowed here (see the docker checks below)
-            continue
+        if cmd in ("docker volume rm v", "docker system prune -a"):  # allowed here: owner decisions 2026-11-02
+            continue  # (volume rm) and 2026-12-05 (prune); see the docker checks below
         expect("[agent-host claude] %s" % cmd, "deny", claude_host(cmd, "clean"))
     for cmd, where, gap in AGENT_HOST_SECRET + AGENT_HOST_DESTRUCTIVE:
         expect("[agent-host claude] %s (%s)" % (cmd, where), "deny", claude_host(cmd, where))
@@ -1689,6 +1708,17 @@ def check():
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures[where]}))
     # docker (Claude on the agent host: the guard decides); opencode and omp keep run/build/rm denied
     pathlib.Path(fixtures["clean"], "src").mkdir()
+    pathlib.Path(fixtures["clean"], "compose-home.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    volumes:\n      - /home:/h\n")
+    pathlib.Path(fixtures["clean"], "compose-priv.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    privileged: true\n")
+    pathlib.Path(fixtures["clean"], "compose-profile.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    privileged: true\n    profiles: [debug]\n")
+    pathlib.Path(fixtures["clean"], "compose-sock.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    use_api_socket: true\n")
+    pathlib.Path(fixtures["clean"], "compose-vol.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    volumes:\n      - data:/h\nvolumes:\n  data:\n"
+        "    driver_opts:\n      type: none\n      o: bind\n      device: /\n")
     pathlib.Path(fixtures["clean"], "bake-ok.hcl").write_text('target "app" {\n  context = "."\n  tags = ["app"]\n}\n')
     pathlib.Path(fixtures["clean"], "bake-bad.hcl").write_text(
         'target "app" {\n  secret = ["id=x,src=/home/ai/.aws/credentials"]\n}\n')
@@ -1712,8 +1742,19 @@ def check():
             ("docker build --secret id=x,src=x .", True), ("docker build --ssh default .", True),
             ("docker build -o out .", True), ("docker buildx build --output type=local,dest=/tmp/x .", True),
             ("docker build --cache-to type=local,dest=/tmp/c .", True), ("docker build ~", True),
-            ("docker system prune", True), ("docker image prune -a", True), ("docker container prune", True),
-            ("docker volume prune", True), ("docker network prune", True),
+            # lifecycle and pruning (owner decision 2026-12-05); inspect only without the environment
+            ("docker system prune", False), ("docker image prune -a", False), ("docker container prune", False),
+            ("docker volume prune", False), ("docker network prune", False), ("docker start c1", False),
+            ("docker restart c1", False), ("docker compose down", False), ("docker compose stop", False),
+            ("docker inspect -f '{{.State.Status}}' c1", False), ("docker inspect c1", True),
+            ("docker inspect -f '{{.Config.Env}}' c1", True), ("docker inspect -f '{{json .}}' c1", True),
+            ("docker compose -f compose-home.yaml up -d", True), ("docker compose -f compose-priv.yaml up -d", True),
+            ("docker compose -f compose-home.yaml run --rm app", True),
+            # review fixes 2026-12-08: profiles, API socket, bind-backed volumes, compose exec/build flags, inspect
+            ("docker compose -f compose-profile.yaml run --rm app", True),
+            ("docker compose -f compose-sock.yaml up -d", True), ("docker compose -f compose-vol.yaml up -d", True),
+            ("docker compose exec --privileged app sh", True), ("docker compose build --ssh default", True),
+            ("docker inspect -f '{{printf \"%+v\" .}}' c1", True), ("docker inspect -f '{{json .State}}' c1", False),
             ("docker buildx bake", False), ("docker buildx bake -f bake-ok.hcl", False),
             ("docker buildx bake -f bake-bad.hcl", True), ("docker buildx bake --allow security.insecure", True),
             ("docker buildx bake --set app.output=type=local,dest=/tmp/x", True),

@@ -95,7 +95,14 @@ READ = {
                "run", "build", "buildx build", "builder prune", "rm", "rmi", "container rm", "image rm",
                "volume rm", "stop", "kill", "container stop", "container kill", "create", "container create",
                "exec", "container exec", "cp", "container cp", "volume create", "buildx prune", "buildx ls",
-               "buildx du", "buildx inspect", "buildx version", "buildx bake"},
+               "buildx du", "buildx inspect", "buildx version", "buildx bake",
+               # owner decision 2026-12-05: container lifecycle and pruning. compose up/create/run/build/watch:
+               # the compose file is checked like docker run (check_compose); inspect: no environment output
+               "start", "restart", "container start", "container restart", "inspect", "container inspect",
+               "image inspect", "volume inspect", "network inspect", "container prune", "image prune",
+               "volume prune", "network prune", "system prune", "compose up", "compose down", "compose start",
+               "compose stop", "compose restart", "compose rm", "compose pull", "compose build", "compose create",
+               "compose run", "compose exec", "compose watch", "compose top", "compose port", "compose events"},
     "terraform": {"plan", "init", "validate", "fmt", "version", "-version", "providers", "graph", "get",
                   "state list", "workspace list", "workspace show", "workspace select", "metadata"},
     "doppler": {"run", "projects", "configs", "environments", "secrets", "--version", "-v"},
@@ -134,7 +141,7 @@ BAD_FLAGS = {
     "helm": _K8S + r"|--(post-renderer|kube-apiserver|kube-insecure-skip-tls-verify|kube-ca-file)",
     "docker": r"--config(=|$)|-H$|--host(=|$)",
     "terraform": r"-+plugin-dir(=|$)",
-    "doppler": r"--(command|mount|token|config-dir|fallback)",
+    "doppler": r"--(mount|token|config-dir|fallback)",  # --command: checked like sh -c (2026-12-05)
     "gh": r"--hostname(=|$)",
 }
 BAD_FLAGS["podman"], BAD_FLAGS["tofu"] = BAD_FLAGS["docker"], BAD_FLAGS["terraform"]
@@ -398,7 +405,90 @@ def check_bind(src, root, cwd, what="docker bind mount", volumes=True, writes=Tr
              "use a subdirectory, or work in a worktree" % (what, src))
 
 
+COMPOSE_CHECKED = {"up", "create", "run", "build", "watch"}  # these create containers or images from the file
+
+
+def check_compose(args, cwd):
+    """docker compose up/create/run/build/watch: the resolved compose config gets the docker run and build
+    checks (bind mounts inside the repo, no privileged/caps/devices/host namespaces, no build secrets).
+    Known gap (review 2026-12-08, owner deferred): docker re-reads the compose file at launch, so a file changed
+    between this check and the launch (by a job running at the same time) is not what was checked."""
+    i = args.index("compose")
+    rest = args[i + 1:]
+    sub_at = next(n for n, a in enumerate(rest) if a in COMPOSE_CHECKED)
+    if rest[sub_at] == "run":  # its own flags work like docker run's
+        check_docker(["run"], rest[sub_at:], cwd)
+    for a in rest[sub_at:]:  # compose build --ssh/--secret...: the same refusals as docker build
+        if any(a == f or a.startswith(f + "=") for f in DOCKER_BUILD_DENY):
+            deny("docker compose %s %s passes host secrets or writes to the host" % (rest[sub_at], a))
+    try:
+        r = subprocess.run(["docker", "compose", *rest[:sub_at], "--profile", "*", "config", "--format", "json"], cwd=cwd,
+                           capture_output=True, text=True, timeout=30)
+        conf = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        conf = None
+    if not isinstance(conf, dict):
+        deny("docker compose %s: the guard could not read the compose config to check it "
+             "(`docker compose config` fails here)" % rest[sub_at])
+    root = git_out(cwd, "rev-parse", "--show-toplevel")
+    for name, svc in (conf.get("services") or {}).items():
+        what = "compose service %s" % name
+        if svc.get("privileged"):
+            deny("%s is privileged, which gives the container the host" % what)
+        if svc.get("use_api_socket"):
+            deny("%s sets use_api_socket, which hands the container the docker socket" % what)
+        for key in ("cap_add", "devices", "device_cgroup_rules", "security_opt", "volumes_from"):
+            if svc.get(key):
+                deny("%s sets %s, which reaches the host" % (what, key))
+        for key in ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup"):
+            if str(svc.get(key) or "").startswith("host"):
+                deny("%s uses the host %s" % (what, key))
+        for v in svc.get("volumes") or []:
+            if isinstance(v, dict) and v.get("type") == "bind":
+                check_bind(v.get("source") or "/", root, cwd, what + " bind mount", volumes=False,
+                           writes=not v.get("read_only"))
+        build = svc.get("build")
+        if isinstance(build, dict):
+            if any(build.get(k) for k in ("secrets", "ssh", "additional_contexts", "entitlements")):
+                deny("%s build uses secrets, ssh, extra contexts or entitlements" % what)
+            if any("type=local" in str(c) for c in (build.get("cache_to") or []) + (build.get("cache_from") or [])):
+                deny("%s build cache_to/cache_from type=local reads or writes host paths" % what)
+            if build.get("context") and "://" not in str(build["context"]):
+                check_bind(build["context"], root, cwd, what + " build context", volumes=False, writes=False)
+    for name, vol in (conf.get("volumes") or {}).items():
+        if not isinstance(vol, dict) or vol.get("external"):
+            continue
+        if vol.get("driver") not in (None, "", "local"):
+            deny("compose volume %s uses the %s driver, which the guard cannot check" % (name, vol["driver"]))
+        opts = vol.get("driver_opts") or {}
+        if opts:  # local driver options can bind any host path (type: none, o: bind, device: /)
+            if "bind" in str(opts.get("o", "")) and opts.get("device"):
+                check_bind(str(opts["device"]), root, cwd, "compose volume %s" % name, volumes=False)
+            else:
+                deny("compose volume %s sets driver_opts, which can mount host paths or devices" % name)
+    for kind in ("secrets", "configs"):
+        for name, item in (conf.get(kind) or {}).items():
+            if isinstance(item, dict) and item.get("file"):
+                check_bind(item["file"], root, cwd, "compose %s %s" % (kind[:-1], name), volumes=False,
+                           writes=False)
+
+
 def check_docker(pos, args, cwd):
+    if pos[:1] == ["compose"]:
+        if pos[1:2] and pos[1] in COMPOSE_CHECKED:
+            check_compose(args, cwd)
+        if pos[1:2] == ["exec"]:  # --privileged and -e NAME, like docker exec
+            check_docker(["exec"], args[args.index("exec"):], cwd)
+        return
+    if pos[:1] == ["inspect"] or pos[1:2] == ["inspect"]:
+        # container environments hold secrets (e.g. API keys passed with -e): only a --format without them
+        # every {{...}} a plain field path ({{.State.Status}}, {{json .NetworkSettings}}): no functions (printf,
+        # range, index) and not the whole object, which print the environment too
+        fmt = flag_values(args, ("--format",), "f")
+        field = re.compile(r"\{\{\s*(?:json\s+)?\.[A-Za-z][\w.]*\s*\}\}")
+        if not fmt or any(re.search(r"Env|Config", f) or re.search(r"\{\{|\}\}", field.sub("", f)) for f in fmt):
+            deny("docker inspect prints container environments, which hold secrets: pick fields with --format, "
+                 "for example docker inspect -f '{{.State.Status}} {{.NetworkSettings.IPAddress}}' NAME")
     sub = " ".join(pos[:2]) if pos[:1] in (["buildx"], ["builder"], ["container"], ["volume"]) \
         else " ".join(pos[:1])
     sub = sub.replace("container ", "", 1)
@@ -632,16 +722,34 @@ def check_segment(t, cwd, outside=False):
         if "--only-names" not in args or len(pos) > 1:
             deny("doppler secrets prints values: use `doppler secrets --only-names`")
     if tool == "doppler" and one == ["run"]:
-        if "--" not in args or not args[args.index("--") + 1:]:
-            deny("doppler run only as `doppler run --only-secrets NAME -- <cmd>`")
-        inner = args[args.index("--") + 1:]
+        before = args[:args.index("--")] if "--" in args else args
+        command = flag_values(before, ("--command",))
+        if command:  # `doppler run --command 'a && b'` is `doppler run -- sh -c 'a && b'`
+            inner = ["sh", "-c", command[-1]]
+        elif "--" in args and args[args.index("--") + 1:]:
+            inner = args[args.index("--") + 1:]
+        else:
+            deny("doppler run only as `doppler run [--only-secrets NAME] -- <cmd>` or `--command '<cmd>'`")
         name = os.path.basename(inner[0])
         if name in ("env", "printenv", "export", "set", "declare") or \
-                (re.fullmatch(r"(ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby", name) and set(inner[1:]) & {"-c", "-e"}):
+                (re.fullmatch(r"python[0-9.]*|node|perl|ruby", name) and set(inner[1:]) & {"-c", "-e"}):
             deny("doppler run -- %s would print the injected secret" % name)
-        check_segment(inner, cwd)
+        if re.fullmatch(r"(ba|z|da|k)?sh", name) and "-c" in inner[1:]:
+            # owner decision 2026-12-05: shell bodies run (`pnpm build && pnpm start`) unless they print variables
+            body = inner[inner.index("-c") + 1] if inner.index("-c") + 1 < len(inner) else ""
+            if PRINTS_ENV.search(body):
+                deny("doppler run -- %s -c '%s' would print the injected secret" % (name, body))
+            check_command(body, cwd, explain=False, outside=outside)
+        else:
+            check_segment(inner, cwd, outside=outside)
 
 
+# a shell body (under doppler run) that prints the environment or a variable: env with only options (env -0),
+# set/export/declare on their own,
+# printenv, echo/printf of a $variable, /proc/*/environ
+PRINTS_ENV = re.compile(r"(^|[;&|(]\s*)env(\s+-\S+)*\s*($|[;&|)])"
+                        r"|(^|[;&|(]\s*)(set|export|declare|compgen)\s*($|[;&|)]|-[pxv]\b)|\bprintenv\b"
+                        r"|\b(echo|printf)\b[^;&|]*\$|/proc/\S*environ")
 ENV_MENTION = re.compile(r"\.env\.(?!example(?:\.bak)?['\"]*(?![^\s;&|)<>]))", re.I)
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 SHELL_LINE = re.compile(r"\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(?:ba|z|da|k)?sh\b")

@@ -332,20 +332,20 @@ def guard_check(cmd, cwd):
             raise Refused(str(e))
 
 
-def trusted(cmd, nested=False):
+def trusted(cmd):
     """cmd with its program replaced by the approved program's installed path; refused otherwise."""
     name = cmd[0]
     path = APPROVED.get(name) or next((p for p in APPROVED.values() if p == name), None)
-    if not path or (nested and path == APPROVED["doppler"]):
+    if not path:
         raise Refused("%s is not on the approved list (%s, by name or installed path). Tests, builds and servers go "
                       "through `agent-hc job`, which runs them sandboxed" % (name, ", ".join(sorted(APPROVED))))
     cmd = [path, *cmd[1:]]
     if path == APPROVED["doppler"] and "run" in cmd[1:cmd.index("--") if "--" in cmd else len(cmd)]:
-        # The secret goes to what runs after --: only another approved program, never the caller's own script.
-        if "--" not in cmd or not cmd[cmd.index("--") + 1:]:
-            raise Refused("doppler run only as doppler run --only-secrets NAME -- <docker|gh|coderabbit ...>")
-        i = cmd.index("--")
-        cmd = cmd[:i + 1] + trusted(cmd[i + 1:], nested=True)
+        # Owner decision 2026-12-05: doppler run may wrap any command (evals, uploads), as hc run did; the
+        # guard still refuses the secret-printing forms (env, printenv, sh -c ...).
+        has_command = any(a == "--command" or a.startswith("--command=") for a in cmd)
+        if not has_command and ("--" not in cmd or not cmd[cmd.index("--") + 1:]):
+            raise Refused("doppler run only as doppler run [--only-secrets NAME] -- <command> or --command '<command>'")
     return cmd
 
 
