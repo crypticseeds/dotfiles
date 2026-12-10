@@ -75,7 +75,7 @@ Route each task to the cheapest tier that can do it reliably. Judge by complexit
 Which multiplexer you are in:
 
 - The routing block at the top applies when `agent-mux` prints `herdr` or `herdr-app`. Before driving panes, terminals or workers, run `agent-mux` once per session; it reads the process tree, not the environment. `agent-mux --rules` prints the live rules for the host.
-- `herdr` (herdr in a terminal, or herdr-gui): use the `herdr` skill (`herdr --skill`) and `delegate-visibly`.
+- `herdr` (herdr in a terminal, or Sheprd): use the `herdr` skill (`herdr --skill`) and `delegate-visibly`.
 - `herdr-app` (Herdr Core) is the preferred environment. Follow the `herdr-app` skill for terminal operations and load `hc --skill` first. The app CLI is only needed to control the window programmatically.
 - `none`: use the normal task tool outside Herdr. If Herdr variables are present but the host cannot be verified, report that before falling back.
 - Never decide from `HERDR_ENV` or `HC_TERMINAL_ID` alone: each daemon passes its variables on to everything it starts, so they leak into the other app's terminals. The answer belongs to this session on this machine; the same project may be open in herdr on one machine and herdr-app on another.
