@@ -2,9 +2,9 @@
 // three-row widget under the composer. omp's own status line is a single row, so this replaces it:
 // set statusLine.leftSegments and rightSegments to [] (see README.md in this folder).
 //
-//   row 1, where:        <os icon> hostname · 📁 folder · <branch icon> branch +staged ~modified
-//   row 2, what runs:    🤖 model · Effort · ▓▓░░░░░░░░ 27% · 🛡️ nono
-//   row 3, what it costs: 💰 $1.23 · ⏱️ 2m 5s
+//   row 1, where:        <os icon> hostname · <folder icon> folder · <branch icon> branch +staged ~modified
+//   row 2, what runs:    <robot icon> model · Effort · ▓▓░░░░░░░░ 27% · <shield icon> nono
+//   row 3, what it costs: <money icon> $1.23 · <clock icon> 2m 5s
 //
 // Install: see README.md.
 import { hostname } from "node:os";
@@ -16,9 +16,14 @@ const SEP = " · ";
 const REFRESH_MS = 30_000;
 const GIT_CACHE_MS = 5_000;
 
-// Nerd Font glyphs, as UTF-8 escapes (editors and tools strip private-use characters); same as the Claude script.
+// Shared Nerd Font glyphs. The terminal resolves them through its font and fallbacks.
 const OS_ICON = process.platform === "darwin" ? "" : "";
 const BRANCH_ICON = "";
+const FOLDER_ICON = "\uF07B";
+const MODEL_ICON = "\u{F06A9}";
+const SANDBOX_ICON = "\uF132";
+const COST_ICON = "\uF0D6";
+const TIME_ICON = "\uF017";
 
 const RESET = "\x1b[0m";
 const BOLD_YELLOW = "\x1b[1;33m";
@@ -120,7 +125,7 @@ export default function claudeStatusline(pi: ExtensionAPI) {
 
 		const home = process.env.HOME ?? "";
 		const folder = ctx.cwd === home ? "~" : String(ctx.cwd).split("/").filter(Boolean).pop() || "/";
-		let row1 = `${BOLD_YELLOW}${icon} ${HOST}${RESET}${SEP}📁 ${CYAN}${folder}${RESET}`;
+		let row1 = `${BOLD_YELLOW}${icon} ${HOST}${RESET}${SEP}${FOLDER_ICON} ${CYAN}${folder}${RESET}`;
 		if (git.branch) {
 			row1 += `${SEP}${PURPLE}${BRANCH_ICON} ${git.branch}${RESET}`;
 			if (git.staged > 0) row1 += ` ${GREEN}+${git.staged}${RESET}`;
@@ -129,7 +134,7 @@ export default function claudeStatusline(pi: ExtensionAPI) {
 
 		const parts2: string[] = [];
 		const model = ctx.model?.name ?? ctx.model?.id;
-		if (model) parts2.push(`🤖 ${model}`);
+		if (model) parts2.push(`${MODEL_ICON} ${model}`);
 		const effort = pi.getThinkingLevel();
 		if (effort) parts2.push(EFFORT[effort] ?? effort);
 		const usage = ctx.getContextUsage?.();
@@ -138,13 +143,13 @@ export default function claudeStatusline(pi: ExtensionAPI) {
 			parts2.push(`${pctColor(pct)}${bar(pct)} ${pct}%${RESET}`);
 		}
 		if (process.env.AGENT_SANDBOX === "nono" || process.env.NONO_PROXY_TOKEN !== undefined) {
-			parts2.push(`${BOLD_GREEN}🛡️ nono${RESET}`);
+			parts2.push(`${BOLD_GREEN}${SANDBOX_ICON} nono${RESET}`);
 		}
 
 		const parts3: string[] = [];
 		const cost = sessionCost(ctx);
-		if (cost > 0) parts3.push(`${YELLOW}💰 $${cost.toFixed(2)}${RESET}`);
-		parts3.push(`⏱️ ${elapsed(Date.now() - startedAt)}`);
+		if (cost > 0) parts3.push(`${YELLOW}${COST_ICON} $${cost.toFixed(2)}${RESET}`);
+		parts3.push(`${TIME_ICON} ${elapsed(Date.now() - startedAt)}`);
 
 		const rows = [row1];
 		if (parts2.length) rows.push(parts2.join(SEP));
