@@ -1,0 +1,86 @@
+#!/bin/sh
+set -u
+
+usage() {
+  printf '%s\n' 'Usage: agents-update [--dry-run] [codex claude omp opencode pi gemini ...]'
+}
+
+dry_run=0
+case "${1-}" in
+  --help|-h) usage; exit 0 ;;
+  --dry-run) dry_run=1; shift ;;
+esac
+
+if [ "$#" -eq 0 ]; then
+  set -- codex claude omp opencode pi gemini
+fi
+for agent do
+  case "$agent" in
+    codex|claude|omp|opencode|pi|gemini) ;;
+    *) printf 'Unknown agent: %s\n' "$agent" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+run_update() {
+  printf '%s:' "$agent"
+  printf ' %s' "$@"
+  printf '\n'
+  [ "$dry_run" -eq 1 ] || "$@"
+}
+
+update_agent() {
+  case "$resolved" in
+    */Caskroom/*/*)
+      prefix=${resolved%/Caskroom/*}
+      package=${resolved#"$prefix/Caskroom/"}
+      run_update "$prefix/bin/brew" upgrade --cask "${package%%/*}"
+      return ;;
+    */Cellar/*/*)
+      prefix=${resolved%/Cellar/*}
+      package=${resolved#"$prefix/Cellar/"}
+      run_update "$prefix/bin/brew" upgrade --formula "${package%%/*}"
+      return ;;
+    */lib/node_modules/*)
+      prefix=${resolved%%/lib/node_modules/*}
+      package=${resolved#"$prefix/lib/node_modules/"}
+      case "$package" in
+        @*) scope=${package%%/*}; package=${package#*/}; package="$scope/${package%%/*}" ;;
+        *) package=${package%%/*} ;;
+      esac
+      case "$agent:$package" in
+        pi:@earendil-works/pi-coding-agent|pi:@mariozechner/pi-coding-agent)
+          run_update npm install --global --prefix "$prefix" --ignore-scripts "$package@latest"
+          return ;;
+        codex:@openai/codex|claude:@anthropic-ai/claude-code|opencode:opencode-ai|opencode:@opencode/cli|gemini:@google/gemini-cli)
+          run_update npm install --global --prefix "$prefix" "$package@latest"
+          return ;;
+      esac ;;
+  esac
+
+  case "$agent:$resolved" in
+    codex:*/packages/standalone/releases/*|claude:*/share/claude/versions/*|omp:*)
+      run_update "$agent" update ;;
+    opencode:*/.opencode/bin/*)
+      run_update opencode upgrade ;;
+    *)
+      printf '%s: unknown install method for %s\n' "$agent" "$resolved" >&2
+      return 1 ;;
+  esac
+}
+
+found=0
+failed=0
+for agent do
+  executable=$(command -v "$agent") || continue
+  found=1
+  if resolved=$(realpath "$executable") && update_agent; then
+    continue
+  fi
+  printf '%s: update failed\n' "$agent" >&2
+  failed=1
+done
+
+if [ "$found" -eq 0 ]; then
+  printf '%s\n' 'No supported agent CLIs found on PATH.'
+fi
+exit "$failed"
