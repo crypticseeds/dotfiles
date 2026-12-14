@@ -4,10 +4,14 @@
 `claude/.claude/statusline-command.sh` under the composer (omp's own status line is one row):
 
 ```
- agents-pi · 📁 dotfiles ·  feat/omp-claude-statusline +1 ~2
-🤖 GPT 6.2 Sol · High · ▓▓░░░░░░░░ 27% · 🛡️ nono
-💰 $1.23 · ⏱️ 2m 5s
+ agents-pi ·  dotfiles ·  feat/omp-claude-statusline +1 ~2
+󰚩 GPT 6.2 Sol · High · ▓▓░░░░░░░░ 27% ·  nono
+ $1.23 ·  2m 5s
 ```
+
+The icons use the same Nerd Font glyphs in OpenMono Nerd and JetBrainsMono Nerd
+Font. Set either font as the terminal font or configure a Nerd Font fallback.
+The same omp configuration works with both choices.
 
 The 5h/7d rate limits are not shown.
 
