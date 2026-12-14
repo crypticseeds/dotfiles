@@ -47,6 +47,7 @@ make install    # auto-detects OS, stows everything, runs health check
 
 Related files and commands:
 
+- `agents-update` updates supported coding agent CLIs on `PATH`. Use `agents-update --dry-run` to preview the commands or `agents-update codex claude` to update selected agents.
 - `agents/.agents/manifest.json` - source of truth for pinned skills, Claude plugins and MCP servers.
 - `mcp_hub` in the manifest is the active user MCP list. Sync configures `mcphub-dev` and `mcphub-web` in each supported harness using a runtime reference to `MCPHUB_DEFAULT_KEY`. The `mcp` section still supplies explicit project opt-ins and retains old user entries for reference. Hermes sync uses PyYAML, which is also required by the agent-host installer.
 - `python3 scripts/agents-sync.py --dry-run all` - show what a sync would change, write nothing.
