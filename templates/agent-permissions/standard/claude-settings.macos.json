@@ -1365,7 +1365,14 @@
         "quay.io",
         "registry.fedoraproject.org",
         "*.modal.com",
-        "*.modal.run"
+        "*.modal.run",
+        "cloud.langfuse.com",
+        "us.cloud.langfuse.com",
+        "api.anthropic.com",
+        "api.openai.com",
+        "huggingface.co",
+        "*.huggingface.co",
+        "*.hf.co"
       ]
     },
     "excludedCommands": [

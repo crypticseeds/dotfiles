@@ -238,6 +238,10 @@ ALLOWED_DOMAINS = [
     "production.cloudflare.docker.com", "quay.io", "registry.fedoraproject.org",
     # Modal: API (gRPC), and web endpoints served by `modal serve` / `modal deploy`
     "*.modal.com", "*.modal.run",
+    # Langfuse traces and model APIs for evals run from sandboxed code (owner decision 2026-12-05); Hugging Face
+    # serves model and dataset files from *.huggingface.co and *.hf.co
+    "cloud.langfuse.com", "us.cloud.langfuse.com", "api.anthropic.com", "api.openai.com",
+    "huggingface.co", "*.huggingface.co", "*.hf.co",
 ]
 # Run outside the sandbox. They still go through the permission rules above, which is where the
 # secret guardrails live. Two reasons:
@@ -574,8 +578,10 @@ ALLOW_LIVE = [
 #    match), so `git -C <dir> push` always runs sandboxed. The wrapper is not `git` and does the cd itself.
 #  - gh: the ~/.local/bin/gh wrapper fetches GH_TOKEN from doppler too.
 #  - pre-commit: `pre-commit install` writes .git/hooks, which the sandbox protects.
-#  - herdr and hc: their server sockets are blocked by the sandbox's seccomp filter, and Linux has
-#    no per-path socket allowance (allowUnixSockets is macOS only).
+#  - herdr and agent-hc: their server sockets are blocked by the sandbox's seccomp filter, and Linux has
+#    no per-path socket allowance (allowUnixSockets is macOS only). Agents never get plain hc (it can start
+#    anything outside every sandbox): agent-hc asks agent-brokerd, which runs jobs sandboxed and only touches
+#    the caller's own terminals (docs/specs/agent-broker.md).
 #  - kubectl and helm read ~/.kube and get EKS tokens through the AWS SSO cache, both hidden.
 #  - agent-clean (bin/agent-clean, installed root-owned like git-in): agents remove their finished
 #    worktrees, stale agent tmp/scratch and rebuildable caches (~/.cache, ~/.terraform.d) without
@@ -592,7 +598,7 @@ ALLOW_LIVE = [
 #    herdr: a worker they start is a full agent outside this sandbox, under its own harness's rules.
 # The guard hook (templates/agent-guard/agent_guard.py) checks the destructive and secret-reading forms of all of
 # these except herdr; the deny rules still apply.
-AGENT_HOST_EXCLUDED = ["git *", "gh *", "git-in *", "pre-commit *", "herdr *", "hc *", "kubectl *", "helm *",
+AGENT_HOST_EXCLUDED = ["git *", "gh *", "git-in *", "pre-commit *", "herdr *", "agent-hc *", "kubectl *", "helm *",
                        "agent-clean", "agent-clean *", "coderabbit review", "coderabbit review *",
                        "agent-delegate *", "opencode *", "omp *"]
 # Claude under nono (agent-launch claude): Claude's own bwrap sandbox cannot nest inside nono (nono blocks the
@@ -606,6 +612,11 @@ NONO_CLAUDE_SETTINGS = "/etc/claude-code/nono/managed-settings.json"
 NONO_NETWORK_PROFILE = "claude-code"
 NONO_EXTRA_DOMAINS = ["mcphub.internal.devopsfoundry.com"]
 NONO_CLAUDE_PROFILE = HERE.parent.parent / "zsh" / ".config" / "nono" / "profiles" / "pi-agent-claude.json"
+# agent-brokerd runs agents' jobs (tests, builds, servers) in nono with this profile: agent-base's denies and cache
+# writes plus the job's folder. Standalone (no `extends: agent-base`) because it is installed root-owned in
+# /etc/agent-broker, where no agent can loosen it, while agent-base lives in the dotfiles.
+AGENT_BASE_PROFILE = NONO_CLAUDE_PROFILE.parent / "agent-base.json"
+AGENT_JOB_PROFILE = HERE / "agent-job.json"
 # $25 promo credits granted 2026-10-25 expired after 2026-11-01: the guard refuses `coderabbit review
 # --use-credits` again. A date (YYYY-MM-DD) allows it through that day; "" = never.
 CODERABBIT_CREDITS_UNTIL = ""
@@ -648,7 +659,7 @@ AGENT_HOST_ALLOW_BASH = [
     "gh pr diff", "gh pr checkout", "gh run rerun", "gh run cancel", "gh run watch", "gh issue create",
     "gh issue comment", "gh issue close", "gh issue edit", "gh api", "gh secret list", "gh secret set",
     "gh repo clone", "gh repo create",
-    "pre-commit", "herdr", "hc", "agent-clean", "agent-delegate",
+    "pre-commit", "herdr", "agent-hc", "agent-clean", "agent-delegate",
     # agents starting, messaging and reading other agents (opencode-workers skill)
     "opencode", "omp",
     # Doppler: list projects, configs and environments (names, never values)
@@ -725,10 +736,13 @@ AGENT_HOST_DENY_BASH = [
 # Docker work (owner decision 2026-11-02), Claude on the agent host only: these deny rules are lifted and
 # the guard decides instead. run: no --privileged/--cap-add/--device/host namespaces/--security-opt/
 # --volumes-from/host env copies (-e NAME), bind mounts only inside the current repo or worktree;
-# build: no --secret/--ssh/host outputs; explicit rm/rmi/volume rm/stop/kill; `builder prune` is the
-# only prune. opencode and omp (no guard) keep them denied.
+# build: no --secret/--ssh/host outputs; explicit rm/rmi/volume rm/stop/kill; start/restart, every prune and
+# compose up/down (2026-12-05; compose files get the run/build checks). opencode and omp (no guard) keep them denied.
 AGENT_HOST_DOCKER_GUARDED = ["docker run", "docker build", "docker buildx", "docker volume rm", "docker rm -f",
-                             "docker create", "docker exec", "docker cp"]
+                             "docker create", "docker exec", "docker cp",
+                             # owner decision 2026-12-05: lifecycle and pruning; the guard checks compose files
+                             # and allows inspect only with a --format that leaves out the environment
+                             "docker inspect", "docker system prune", "docker compose down *-v*"]
 # Claude only (opencode and omp have no sandbox or guard hook, so they keep prompting): every Bash
 # command not denied runs. Nobody is there to answer a prompt. The deny rules still win, the
 # sandbox read-deny still hides the secret stores, and the guard hook covers what globs cannot.
@@ -894,14 +908,44 @@ def claude_secret_paths(os_name):
 GUARD_SCRIPT = HERE.parent / "agent-guard" / "agent_guard.py"
 GUARD_POLICY_FILE = HERE.parent / "agent-guard" / "policy.json"
 GUARD_COMMAND = "python3 /usr/local/lib/agent-guard/agent_guard.py"
+AGENT_HC = "/usr/local/bin/agent-hc"  # the broker client: where it exists, the guard refuses plain hc
 
 
 def agent_host_guard_hook():
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": GUARD_COMMAND, "timeout": 30}]}
 
 
+# Toolchains agents' jobs and sessions run (owner decision 2026-12-05): read-only, so binaries can't be changed;
+# only their own subfolders where the parent holds credentials (~/.hermes/auth.json). Mirrored by hand in
+# zsh/.config/nono/profiles/pi-agent-host.json for agent-launch sessions.
+TOOLCHAIN_READ = ["~/.local/share/uv/python", "~/.local/share/uv/tools", "~/.local/go", "~/.hermes/node",
+                  "~/.local/lib/node_modules", "~/.cargo/bin", "~/.rustup", "~/.bun/bin", "~/.gitconfig",
+                  "~/.config/git"]
+# Package caches they write (agent-base already grants uv, pnpm, pre-commit, go)
+TOOLCHAIN_CACHES = ["~/.npm", "~/.cargo/registry", "~/.cargo/git", "~/.cache/ms-playwright"]
+
+
+def agent_job_profile():
+    base = json.loads(AGENT_BASE_PROFILE.read_text())
+    return {
+        "meta": {"name": "agent-job", "version": "0.1.0",
+                 "description": "A job an agent starts through agent-brokerd (tests, builds, dev servers): its folder "
+                                "and the build caches, no secrets, no unix sockets, no credentials. Standalone (no "
+                                "agent-base) and installed root-owned, so no agent can loosen it. Generated from "
+                                "agent-base by generate.py."},
+        "extends": base["extends"],
+        "workdir": {"access": "readwrite"},
+        "linux": {"af_unix_mediation": "pathname"},
+        # toolchains read-only (project .venvs link to uv's Pythons), package caches writable
+        "filesystem": {**base["filesystem"], "allow": base["filesystem"]["allow"] + TOOLCHAIN_CACHES,
+                       "read": TOOLCHAIN_READ},
+        "environment": {"deny_vars": base["environment"]["deny_vars"], "set_vars": {"AGENT_SANDBOX": "nono"}},
+        "security": {"capability_elevation": False},
+    }
+
+
 def guard_policy(os_name, repo_roots=("~/REPOS",), credits_until=CODERABBIT_CREDITS_UNTIL,
-                 hooks_paths=AGENT_HOST_HOOKS_PATHS, explain_sandboxed_chains=True):
+                 hooks_paths=AGENT_HOST_HOOKS_PATHS, explain_sandboxed_chains=True, hc_broker=""):
     """The values the guard used to get by string substitution, as its policy file."""
     return {
         "_comment": [
@@ -918,6 +962,8 @@ def guard_policy(os_name, repo_roots=("~/REPOS",), credits_until=CODERABBIT_CRED
             "secret_print_patterns: command-line globs (`*` = anything, case-insensitive) the guard denies inside",
             "`hc run`, which runs outside every sandbox where the harness deny rules see only `hc`; generated from",
             "SECRET_PRINT_BASH in generate.py (the secret-printing part of DENY_BASH).",
+            "hc_broker: agent-hc's path; where that file exists, agents reach Herdr Core only through it (bin/agent-brokerd) "
+            "and plain hc is refused. Hosts without it keep plain hc.",
         ],
         "secret_globs": home_paths(os_name) + abs_paths(os_name) + PROC_SECRET_PATHS + SECRET_PATHS_ANY,
         "repo_roots": list(repo_roots),
@@ -925,6 +971,7 @@ def guard_policy(os_name, repo_roots=("~/REPOS",), credits_until=CODERABBIT_CRED
         "excluded_commands": excluded_commands(True),
         "hooks_paths": dict(hooks_paths),
         "explain_sandboxed_chains": explain_sandboxed_chains,
+        "hc_broker": hc_broker,
         "secret_print_patterns": expand_all(with_k3s(with_tofu(SECRET_PRINT_BASH))
                                             + wrap(with_k3s(with_tofu(SECRET_PRINT_BASH)), allow=False)),
     }
@@ -1248,6 +1295,7 @@ AGENT_HOST_SECRET = [
     ("GIT_SSH_COMMAND=x git push origin feat/x", "clean", False),
     ("doppler run --only-secrets X -- python3 -c 'import os'", "clean", False),
     ("doppler run --only-secrets X -- bash -c 'echo $X'", "clean", False),
+    ("doppler run --command 'env -0'", "clean", True), ("doppler run -- sh -c 'pnpm build && env'", "clean", True),
     ("aws s3 ls --endpoint-url https://x", "clean", True), ("kubectl get pods --kubeconfig ./k", "clean", False),
     ("docker run -v /home/ai:/h alpine ls", "clean", False),
     ("coderabbit review --agent -c values.yaml", "link", True),
@@ -1333,9 +1381,10 @@ AGENT_HOST_NORMAL = [  # (command, fixture, opencode/omp decision): allowed in C
     ("herdr pane close 2", "clean", "allow"), ("herdr agent get w1:p2", "clean", "allow"),
     ("herdr agent prompt w1:p2 'fix the test\nthen run make > out.log && report'", "clean", "allow"),
     ("herdr agent list 2>&1", "clean", "allow"), ("herdr --help | head", "clean", "allow"),
-    ("hc run --bg --name test -- make test", "clean", "allow"),
-    ("hc wait test", "clean", "allow"), ("hc read test", "clean", "allow"),
-    ("hc kill test", "clean", "allow"), ("hc rm test", "clean", "allow"),
+    ("agent-hc job --bg --name test -- make test", "clean", "allow"),
+    ("agent-hc wait test", "clean", "allow"), ("agent-hc read test", "clean", "allow"),
+    ("agent-hc kill test", "clean", "allow"), ("agent-hc rm test", "clean", "allow"),
+    ("agent-delegate resources", "clean", "allow"),
     ("terraform plan -out=tfplan", "clean", "allow"), ("kubectl get pods -A", "clean", "allow"),
     ("npm test", "clean", "ask"), ("ls -la", "clean", "ask"), ("python3 -c 'print(1)'", "clean", "ask"),
     ("rm build.log", "clean", "ask"), ("git add -A && git commit -m 'rm -r mention'", "clean", "allow"),
@@ -1371,7 +1420,7 @@ AGENT_HOST_EXPLAINED = [
     "herdr agent list | jq .", "cd x && herdr pane list", "herdr agent get w1:p2; echo done",
     "herdr agent prompt w1:p2 \"$(cat <<'EOF'\nfix it\nEOF\n)\"", "herdr agent prompt w1:p2 'run `make`'",
     "herdr agent prompt w1:p2 'see $(pwd)'",
-    "hc run --bg --name test -- make test && echo done", "hc read test | head",
+    "agent-hc job --bg --name test -- make test && echo done", "agent-hc read test | head",
     "coderabbit review --agent --uncommitted > .agent/cr.ndjson", "coderabbit review --agent | tee x",
     "git worktree remove /home/ai/.herdr/worktrees/r/feat-x && git branch -d feat/x",
     "git worktree prune; git worktree list", "pre-commit run --all-files && echo ok",
@@ -1473,6 +1522,7 @@ def check():
         expected[HERE / pr / "omp-config.yml"] = omp_config(pr)
     expected[HERE / "agent-host" / "opencode.json"] = dump(opencode_config("standard", agent_host=True))
     expected[HERE / "agent-host" / "omp-config.yml"] = omp_config("standard", agent_host=True)
+    expected[AGENT_JOB_PROFILE] = dump(agent_job_profile())
     for path, text in expected.items():
         expect("[generated] %s is current (run generate.py)" % path.relative_to(HERE), text, path.read_text())
     for name, st in [("%s/%s" % (pr, o), json.loads(claude_file(pr, o).read_text())) for pr in PROFILES for o in OSES] \
@@ -1488,7 +1538,7 @@ def check():
     expect("[agent-host] no unsandboxed retry", False, host["sandbox"]["allowUnsandboxedCommands"])
     expect("[agent-host] repo settings cannot add rules", True, host["allowManagedPermissionRulesOnly"])
     excluded = host["sandbox"]["excludedCommands"]
-    for tool in ("git *", "gh *", "git-in *", "herdr *", "hc *", "pre-commit *", "terraform *", "aws *", "doppler *", "kubectl *",
+    for tool in ("git *", "gh *", "git-in *", "herdr *", "agent-hc *", "pre-commit *", "terraform *", "aws *", "doppler *", "kubectl *",
                  "agent-clean", "agent-clean *", "agent-delegate *", "coderabbit review *", "opencode *", "omp *"):
         expect("[agent-host] %s runs outside the sandbox" % tool, True, tool in excluded)
     expect("[agent-host] no mid-pattern exclusions (they never match)", [], [e for e in excluded if "*" in e[:-1]])
@@ -1628,8 +1678,8 @@ def check():
     omp_rules = load_omp(HERE / "agent-host/omp-config.yml")
     expect("[agent-host opencode] unlisted commands prompt", "ask", dict(oc_rules)["*"])
     for cmd in SECRET_PRINTING + DESTRUCTIVE:
-        if cmd == "docker volume rm v":  # explicit volume removal is allowed here (see the docker checks below)
-            continue
+        if cmd in ("docker volume rm v", "docker system prune -a"):  # allowed here: owner decisions 2026-11-02
+            continue  # (volume rm) and 2026-12-05 (prune); see the docker checks below
         expect("[agent-host claude] %s" % cmd, "deny", claude_host(cmd, "clean"))
     for cmd, where, gap in AGENT_HOST_SECRET + AGENT_HOST_DESTRUCTIVE:
         expect("[agent-host claude] %s (%s)" % (cmd, where), "deny", claude_host(cmd, where))
@@ -1658,6 +1708,17 @@ def check():
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures[where]}))
     # docker (Claude on the agent host: the guard decides); opencode and omp keep run/build/rm denied
     pathlib.Path(fixtures["clean"], "src").mkdir()
+    pathlib.Path(fixtures["clean"], "compose-home.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    volumes:\n      - /home:/h\n")
+    pathlib.Path(fixtures["clean"], "compose-priv.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    privileged: true\n")
+    pathlib.Path(fixtures["clean"], "compose-profile.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    privileged: true\n    profiles: [debug]\n")
+    pathlib.Path(fixtures["clean"], "compose-sock.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    use_api_socket: true\n")
+    pathlib.Path(fixtures["clean"], "compose-vol.yaml").write_text(
+        "services:\n  app:\n    image: alpine\n    volumes:\n      - data:/h\nvolumes:\n  data:\n"
+        "    driver_opts:\n      type: none\n      o: bind\n      device: /\n")
     pathlib.Path(fixtures["clean"], "bake-ok.hcl").write_text('target "app" {\n  context = "."\n  tags = ["app"]\n}\n')
     pathlib.Path(fixtures["clean"], "bake-bad.hcl").write_text(
         'target "app" {\n  secret = ["id=x,src=/home/ai/.aws/credentials"]\n}\n')
@@ -1681,8 +1742,19 @@ def check():
             ("docker build --secret id=x,src=x .", True), ("docker build --ssh default .", True),
             ("docker build -o out .", True), ("docker buildx build --output type=local,dest=/tmp/x .", True),
             ("docker build --cache-to type=local,dest=/tmp/c .", True), ("docker build ~", True),
-            ("docker system prune", True), ("docker image prune -a", True), ("docker container prune", True),
-            ("docker volume prune", True), ("docker network prune", True),
+            # lifecycle and pruning (owner decision 2026-12-05); inspect only without the environment
+            ("docker system prune", False), ("docker image prune -a", False), ("docker container prune", False),
+            ("docker volume prune", False), ("docker network prune", False), ("docker start c1", False),
+            ("docker restart c1", False), ("docker compose down", False), ("docker compose stop", False),
+            ("docker inspect -f '{{.State.Status}}' c1", False), ("docker inspect c1", True),
+            ("docker inspect -f '{{.Config.Env}}' c1", True), ("docker inspect -f '{{json .}}' c1", True),
+            ("docker compose -f compose-home.yaml up -d", True), ("docker compose -f compose-priv.yaml up -d", True),
+            ("docker compose -f compose-home.yaml run --rm app", True),
+            # review fixes 2026-12-08: profiles, API socket, bind-backed volumes, compose exec/build flags, inspect
+            ("docker compose -f compose-profile.yaml run --rm app", True),
+            ("docker compose -f compose-sock.yaml up -d", True), ("docker compose -f compose-vol.yaml up -d", True),
+            ("docker compose exec --privileged app sh", True), ("docker compose build --ssh default", True),
+            ("docker inspect -f '{{printf \"%+v\" .}}' c1", True), ("docker inspect -f '{{json .State}}' c1", False),
             ("docker buildx bake", False), ("docker buildx bake -f bake-ok.hcl", False),
             ("docker buildx bake -f bake-bad.hcl", True), ("docker buildx bake --allow security.insecure", True),
             ("docker buildx bake --set app.output=type=local,dest=/tmp/x", True),
@@ -1755,6 +1827,22 @@ def check():
                         ("hc run --bg --name t -- env FOO=1 make build", False)):
         expect("[agent-host guard, env prefix] %s" % cmd, denied,
                hook_denies(guard, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    # with the broker (agent host): plain hc is refused, agent-hc is the way, and nothing may steer it
+    client = root / "agent-hc"
+    client.touch()
+    brokered = guard_entry(guard_policy("linux", [str(root)], hc_broker=str(client)))
+    for cmd, denied in (("hc ls", True), ("hc run --bg --name t -- make test", True), ("herdr-core ls", True),
+                        ("agent-hc job --bg --name t -- make test", False), ("agent-hc ls", False),
+                        ("PATH=/tmp/x agent-hc ls", True), ("agent-delegate resources", False)):
+        expect("[agent-host guard, broker] %s" % cmd, denied,
+               hook_denies(brokered, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    # a host without the broker client (the Mac) keeps plain hc under the same policy
+    unbrokered = guard_entry(guard_policy("linux", [str(root)], hc_broker=str(root / "no-agent-hc")))
+    for cmd in ("hc ls", "hc run --bg --name t -- make test"):
+        expect("[agent-host guard, no broker client] %s" % cmd, False,
+               hook_denies(unbrokered, {"tool_input": {"command": cmd}, "cwd": fixtures["clean"]}))
+    expect("[agent-host] the installed guard policy names the broker client", AGENT_HC,
+           json.loads(GUARD_POLICY_FILE.read_text())["hc_broker"])
     # ~, $HOME and ${HOME} spellings run in --selftest (fake home); here the symlink fixtures
     for cmd in ("hc run -- cat values.yaml", "hc run --bg -- python3 values.yaml", "hc run -- bash -c 'cat values.yaml'",
                 "hc run 'cat values.yaml'"):
@@ -1808,10 +1896,15 @@ def check():
         (fake_home / ".local" / "bin" / tool).symlink_to(bin_dir / tool)
     hosts_env = {"herdr-app": {"HC_TERMINAL_ID": "t1"}, "herdr": {"HERDR_ENV": "1", "HERDR_PANE_ID": "p1"}, "none": {}}
 
-    def route_run(entry, payload, where, home=fake_home):
+    # agent-hc stub (the broker host): `whoami` answers like the broker does
+    (stubs / "agent-hc").write_text('#!/bin/sh\n[ "$1" = whoami ] && echo t1\n')
+    (stubs / "agent-hc").chmod(0o755)
+
+    def route_run(entry, payload, where, home=fake_home, broker=False):
         env = {k: v for k, v in os.environ.items() if k not in ("HC_TERMINAL_ID", "HERDR_ENV", "HERDR_PANE_ID")}
         env.update(HOME=str(home), PATH="%s:%s" % (stubs, os.environ["PATH"]), FAKE_PID=str(os.getpid()),
-                   XDG_RUNTIME_DIR=tempfile.mkdtemp(prefix="route-rt-"), **hosts_env[where])
+                   XDG_RUNTIME_DIR=tempfile.mkdtemp(prefix="route-rt-"), **hosts_env[where],
+                   AGENT_HC_PATH=str(stubs / "agent-hc") if broker else "/nonexistent/agent-hc")
         out = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], input=json.dumps(payload),
                              capture_output=True, text=True, env=env)
         expect("[route hook runs cleanly] %s" % str(payload)[:50], ("", 0), (out.stderr, out.returncode))
@@ -1870,6 +1963,23 @@ def check():
         out = route_run(ROUTE_PRETOOL_HOOK, {"tool_name": tool, "tool_input": tool_input, "cwd": str(root)}, where)
         reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
         expect("[route hook] %s %s %s" % (where, tool, tool_input.get("command", "")), denied, bool(out) and cmd in reason)
+    # the broker host: the redirects name agent-hc / agent-delegate, and the rules say plain hc is not available
+    out = route_run(ROUTE_SESSION_HOOK, {"hook_event_name": "SessionStart", "source": "resume"}, "herdr-app", broker=True)
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+    expect("[route session hook, broker] rules name agent-hc and agent-delegate", True,
+           "agent-hc job --bg" in ctx and "agent-delegate --name" in ctx and "plain hc is not available" in ctx)
+    for tool, tool_input, cmd in (("Bash", bg, "agent-hc job --bg"), ("Bash", {"command": "make test"}, "agent-hc job --bg"),
+                                  ("Agent", {}, "agent-delegate"),
+                                  ("Edit", {"file_path": str(root / ".worktrees" / "feat-a" / "x.py")}, "agent-delegate --name")):
+        out = route_run(ROUTE_PRETOOL_HOOK, {"tool_name": tool, "tool_input": tool_input, "cwd": str(root)}, "herdr-app",
+                        broker=True)
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out else ""
+        expect("[route hook, broker] %s %s" % (tool, tool_input.get("command", "")), True, cmd in reason)
+    for command in ("agent-hc job --bg --name t -- make test", "agent-delegate --name w --cwd x --provider anthropic "
+                    "--model haiku task"):
+        out = route_run(ROUTE_PRETOOL_HOOK, {"tool_name": "Bash", "tool_input": {"command": command, "run_in_background": True},
+                                             "cwd": str(root)}, "herdr-app", broker=True)
+        expect("[route hook, broker] %s is already routed" % command[:30], "", out)
     expect("[route hook] a missing agent-route is a silent allow", "",
            route_run(ROUTE_PRETOOL_HOOK, {"tool_name": "Agent", "tool_input": {}}, "herdr-app", home=stubs))
     shutil.rmtree(fake_home)
@@ -1906,7 +2016,7 @@ def main():
     if args.check:
         return check()
     if args.write_guard_policy:
-        write(GUARD_POLICY_FILE, dump(guard_policy(args.os_name)))
+        write(GUARD_POLICY_FILE, dump(guard_policy(args.os_name, hc_broker=AGENT_HC)))
         return 0
     if args.install:
         install(args.install, args.profile, args.os_name, not args.no_sandbox, args.force,
@@ -1922,6 +2032,7 @@ def main():
     write(HERE / "agent-host" / "opencode.json", dump(opencode_config("standard", agent_host=True)))
     write(HERE / "agent-host" / "omp-config.yml", omp_config("standard", agent_host=True))
     write(NONO_CLAUDE_PROFILE, dump(nono_claude_profile()))
+    write(AGENT_JOB_PROFILE, dump(agent_job_profile()))
     if args.claude_nono_out:
         write(args.claude_nono_out, dump(claude_nono_settings(args.os_name, args.mcpjson_server)))
     if args.claude_out:

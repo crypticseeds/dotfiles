@@ -31,6 +31,13 @@
       "registry.fedoraproject.org",
       "*.modal.com",
       "*.modal.run",
+      "cloud.langfuse.com",
+      "us.cloud.langfuse.com",
+      "api.anthropic.com",
+      "api.openai.com",
+      "huggingface.co",
+      "*.huggingface.co",
+      "*.hf.co",
       "mcphub.internal.devopsfoundry.com"
     ]
   }

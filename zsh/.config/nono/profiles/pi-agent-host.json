@@ -12,15 +12,28 @@
   },
   "filesystem": {
     "allow": [
-      "~/.local/state/agent-gh"
+      "~/.local/state/agent-gh",
+      "~/.npm",
+      "~/.cargo/registry",
+      "~/.cargo/git",
+      "~/.cache/ms-playwright"
     ],
     "read": [
       "$XDG_STATE_HOME/herdr-core/default/files",
       "~/.local/share/gh/extensions",
-      "~/.local/go"
+      "~/.local/go",
+      "~/.local/share/uv/python",
+      "~/.local/share/uv/tools",
+      "~/.hermes/node",
+      "~/.local/lib/node_modules",
+      "~/.cargo/bin",
+      "~/.rustup",
+      "~/.bun/bin",
+      "~/.gitconfig",
+      "~/.config/git"
     ],
     "unix_socket": [
-      "$XDG_RUNTIME_DIR/herdr-core/default.sock",
+      "$XDG_RUNTIME_DIR/agent-broker.sock",
       "/run/docker.sock"
     ],
     "unix_socket_subtree": [

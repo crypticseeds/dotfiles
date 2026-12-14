@@ -101,6 +101,16 @@ def worker(args, remote):
     return [*launch, *native]
 
 
+def owner(terminal):
+    """The terminal the queue should hang under. Run as `hc run -- agent-delegate ...`, our own terminal ends as
+    soon as the queue is started and would take it (and so the worker) along: use whoever started that terminal."""
+    result = hc("get", terminal, "--json")
+    if result.returncode:
+        raise SystemExit(result.stderr or result.stdout)
+    info = json.loads(result.stdout)
+    return info.get("parent") if info.get("pid") == os.getpid() else terminal
+
+
 def admit(args):
     parent = hc("get", args.parent, "--json")
     if parent.returncode or json.loads(parent.stdout)["state"] != "live":
@@ -138,7 +148,7 @@ def main():
     if os.sys.argv[1:] == ["resources"]:
         resources()
         return
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)  # the broker checks --cwd: no --cw spelling may dodge it
     parser.add_argument("--name", required=True)
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--box-cwd")
@@ -154,6 +164,9 @@ def main():
     # The queue owns the worker and stays live until that worker exits.
     queued = os.environ.get("AGENT_DELEGATE_PARENT")
     if not queued:
+        args.parent = owner(args.parent)
+        if not args.parent:
+            parser.error("run agent-delegate directly, from the terminal that should own the worker")
         os.execv(HC, [HC, "run", "--bg", "--parent", args.parent, "--name", f"queue-{args.name}",
                       "--", "/usr/bin/env", f"AGENT_DELEGATE_PARENT={args.parent}", "/usr/bin/python3", "-I", __file__,
                       *os.sys.argv[1:]])
@@ -178,6 +191,8 @@ def main():
             time.sleep(INTERVAL)
     while True:
         result = hc("wait", "--timeout", "15", "--json", child)
+        if result.returncode == 3:  # not_found: the worker was already removed
+            raise SystemExit(0)
         if result.returncode:
             raise SystemExit(result.stderr or result.stdout)
         outcome = json.loads(result.stdout)
