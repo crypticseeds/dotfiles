@@ -1,41 +1,46 @@
-theme = "~/.config/herdr/themes/creamy"
-# If the theme picker changes the line above, set it back to:
-# theme = "~/.config/herdr/themes/creamy"
+# Sheprd overrides. Saved changes reload automatically.
+# Unset keys inherit config-gpui.toml; tables merge key by key.
+theme = "~/.config/sheprd/themes/creamy"
+layout = "compact"
+tab_layout = "outline"
+terminal_backend = "herdr-core"
+remove_merged_worktrees = true
 show_sidebar_search = true
 show_agents = true
-confirm_close_pane = false
-tab_layout = "outline"
 agents_placement = "panel"
 show_sidebar_gpu_load = false
 status_icons = "braille"
 edge_rail = false
-# Herdr UI overrides. Saved changes reload automatically.
-# Unset keys inherit config-gpui.toml; tables merge key by key.
-
-# New installs start with the roomy rounded sidebar. Remove this line for
-# the managed default, or pick another layout listed in config-gpui.toml.
-
-[layout]
-mode = "compact"
+confirm_close_tab = false
+confirm_close_pane = false
+confirm_close_workspace = false
 
 [terminal]
+family = "OpenMono Nerd"
 size = 18.0
-# [left, right]; replaces the deprecated [layout] sidebar_gap = 1.0 (which was left padding).
+# [left, right]; replaces the deprecated [layout] sidebar_gap = 1.0.
 padding_x = [1, 0]
 
 [sidebar]
+family = "OpenMono Nerd"
 size = 14.0
 automations = false
 indent = 22.0
 host_gap = 6.0
 
-[sidebar.hosts]
-
 [tabs]
+family = "OpenMono Nerd"
 size = 14.0
 
 [ui]
+family = "OpenMono Nerd"
 size = 14.0
+
+[chat]
+layout = "timeline"
+
+[undo_close_tab]
+enabled = true
 
 [status_bar]
 usage = "detailed"

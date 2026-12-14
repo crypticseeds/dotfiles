@@ -145,7 +145,7 @@ in the repo):
 |---|---|
 | niri, Ghostty, GTK | Noctalia built-in templates |
 | Strata | `noctalia/.config/noctalia/templates/strata.toml` renders `~/.config/strata/themes/noctalia.toml` (Strata reloads it live); `theme = "noctalia"` in `~/.config/strata/settings.toml` |
-| Herdr UI | `theme = "~/.config/ghostty/themes/noctalia"` in `~/.config/herdr/config-gpui.local.toml` |
+| Sheprd | `theme = "~/.config/ghostty/themes/noctalia"` in `~/.config/sheprd/config-gpui.local.toml` |
 | Zed | not palette-driven: `theme_overrides` for "Gruvbox Dark Hard Seeds" in `~/.config/zed/settings.json` sets the backgrounds black |
 
 ## Wallpaper
