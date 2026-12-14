@@ -30,8 +30,8 @@ if [ -n "$used$five_pct" ] && [ -n "${HC_TERMINAL_ID:-}" ]; then
     at: now}' > "$file.tmp" && mv "$file.tmp" "$file"
 fi
 
-# OS and branch symbols (Nerd Font, same glyphs as starship). Written as UTF-8
-# byte escapes because editors and tools strip private-use characters.
+# Shared Nerd Font glyphs, written as UTF-8 byte escapes. OpenMono Nerd and
+# JetBrainsMono Nerd Font Mono both cover these code points.
 case "$(uname -s)" in
   Darwin) os_icon=$'\xef\x8c\x82' ;;
   Linux)
@@ -39,6 +39,12 @@ case "$(uname -s)" in
   *) os_icon="" ;;
 esac
 branch_icon=$'\xef\x90\x98'
+folder_icon=$'\xef\x81\xbb'
+model_icon=$'\xf3\xb0\x9a\xa9'
+sandbox_icon=$'\xef\x84\xb2'
+cost_icon=$'\xef\x83\x96'
+time_icon=$'\xef\x80\x97'
+limit_icon=$'\xef\x89\x92'
 
 # Epoch seconds -> local time; BSD date (macOS) and GNU date (Linux) differ
 fmt_epoch() {
@@ -84,7 +90,7 @@ sep=" · "
 # Line 1, where: os hostname folder branch +staged ~modified
 host="${HOSTNAME:-$(hostname)}"; host="${host%%.*}"
 line1="${bold_yellow}${os_icon} ${host}${reset}${sep}"
-line1="${line1}📁 ${cyan}${short_cwd}${reset}"
+line1="${line1}${folder_icon} ${cyan}${short_cwd}${reset}"
 if [ -n "$git_branch" ]; then
   line1="${line1}${sep}${purple}${branch_icon} ${git_branch}${reset}"
   [ "$git_staged" -gt 0 ] && line1="$line1 ${green}+${git_staged}${reset}"
@@ -93,7 +99,7 @@ fi
 
 # Line 2, what is running: model effort context-bar [nono]
 line2=""
-[ -n "$model" ] && line2="🤖 $model"
+[ -n "$model" ] && line2="${model_icon} $model"
 [ -n "$effort" ] && line2="${line2:+$line2$sep}$effort"
 if [ -n "$used" ]; then
   pct=$(printf '%.0f' "$used")
@@ -103,16 +109,16 @@ if [ -n "$used" ]; then
   [ "$filled" -lt 10 ] && printf -v pad "%$((10 - filled))s" && bar="${bar}${pad// /░}"
   line2="${line2:+$line2$sep}$(pct_color "$used")${bar} ${pct}%${reset}"
 fi
-$in_nono && line2="${line2:+$line2$sep}${bold_green}🛡️ nono${reset}"
+$in_nono && line2="${line2:+$line2$sep}${bold_green}${sandbox_icon} nono${reset}"
 
 # Line 3, what it costs: cost, time, rate limits
 line3=""
-[ -n "$cost" ] && line3="${line3:+$line3$sep}${yellow}💰 $(printf '$%.2f' "$cost")${reset}"
+[ -n "$cost" ] && line3="${line3:+$line3$sep}${yellow}${cost_icon} $(printf '$%.2f' "$cost")${reset}"
 if [ -n "$duration_ms" ]; then
   secs=$((${duration_ms%.*} / 1000))
   if [ "$secs" -ge 3600 ]; then elapsed="$((secs / 3600))h $(printf '%02d' $((secs % 3600 / 60)))m"
   else elapsed="$((secs / 60))m $((secs % 60))s"; fi
-  line3="${line3:+$line3$sep}⏱️ ${elapsed}"
+  line3="${line3:+$line3$sep}${time_icon} ${elapsed}"
 fi
 
 # Subscription limits (absent for API-key sessions and before the first response), each with its reset time
@@ -125,7 +131,7 @@ if [ -n "$week_pct" ]; then
   limits="${limits:+$limits$sep}$(pct_color "$week_pct")7d $(printf '%.0f' "$week_pct")%${reset}"
   [ -n "$week_reset" ] && limits="$limits ↻ $(fmt_epoch "$week_reset" '%a %H:%M')"
 fi
-[ -n "$limits" ] && line3="${line3:+$line3$sep}⌛ $limits"
+[ -n "$limits" ] && line3="${line3:+$line3$sep}${limit_icon} $limits"
 
 printf '%s\n' "$line1"
 [ -n "$line2" ] && printf '%s\n' "$line2"
