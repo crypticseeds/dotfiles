@@ -1,18 +1,17 @@
 // omp extension: the Claude Code status line (claude/.claude/statusline-command.sh), drawn as a
 // three-row widget under the composer. omp's own status line is a single row, so this replaces it:
-// set statusLine.leftSegments and rightSegments to [] (see README.md in this folder).
+// set statusLine.leftSegments = [] and statusLine.rightSegments = ["session_name"].
 //
 //   row 1, where:        <os icon> hostname · <folder icon> folder · <branch icon> branch +staged ~modified
 //   row 2, what runs:    <robot icon> model · Effort · ▓▓░░░░░░░░ 27% · <shield icon> nono
 //   row 3, what it costs: <money icon> $1.23 · <clock icon> 2m 5s
 //
-// Install: see README.md.
+// Install: stow the omp package; see docs/omp-statusline.md.
 import { hostname } from "node:os";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const KEY = "claude-statusline";
 const HOST = hostname().split(".")[0]; // short hostname, like the Claude script
-const SEP = " · ";
 const REFRESH_MS = 30_000;
 const GIT_CACHE_MS = 5_000;
 
@@ -26,13 +25,15 @@ const COST_ICON = "\uF0D6";
 const TIME_ICON = "\uF017";
 
 const RESET = "\x1b[0m";
-const BOLD_YELLOW = "\x1b[1;33m";
-const BOLD_GREEN = "\x1b[1;32m";
-const CYAN = "\x1b[36m";
-const PURPLE = "\x1b[38;2;178;148;187m";
-const GREEN = "\x1b[32m";
-const YELLOW = "\x1b[33m";
-const RED = "\x1b[31m";
+const BOLD_YELLOW = "\x1b[1;38;2;238;187;110m";
+const BOLD_GREEN = "\x1b[1;38;2;120;199;126m";
+const CYAN = "\x1b[38;2;95;191;223m";
+const PURPLE = "\x1b[38;2;200;147;222m";
+const GREEN = "\x1b[38;2;120;199;126m";
+const YELLOW = "\x1b[38;2;238;187;110m";
+const RED = "\x1b[38;2;240;119;122m";
+const GRAY = "\x1b[38;2;153;153;153m";
+const SEP = `${RESET}${GRAY} · `;
 
 // Debian gets its own distro glyph on Linux, like the Claude script.
 async function osIcon(): Promise<string> {
@@ -152,8 +153,8 @@ export default function claudeStatusline(pi: ExtensionAPI) {
 		parts3.push(`${TIME_ICON} ${elapsed(Date.now() - startedAt)}`);
 
 		const rows = [row1];
-		if (parts2.length) rows.push(parts2.join(SEP));
-		rows.push(parts3.join(SEP));
+		if (parts2.length) rows.push(`${GRAY}${parts2.join(SEP)}${RESET}`);
+		rows.push(`${GRAY}${parts3.join(SEP)}${RESET}`);
 		ctx.ui.setWidget(KEY, rows, { placement: "belowEditor" });
 	}
 
