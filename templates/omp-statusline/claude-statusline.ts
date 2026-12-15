@@ -12,7 +12,6 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const KEY = "claude-statusline";
 const HOST = hostname().split(".")[0]; // short hostname, like the Claude script
-const SEP = " · ";
 const REFRESH_MS = 30_000;
 const GIT_CACHE_MS = 5_000;
 
@@ -26,13 +25,15 @@ const COST_ICON = "\uF0D6";
 const TIME_ICON = "\uF017";
 
 const RESET = "\x1b[0m";
-const BOLD_YELLOW = "\x1b[1;33m";
+const BOLD_YELLOW = "\x1b[1;38;2;236;198;139m";
 const BOLD_GREEN = "\x1b[1;32m";
-const CYAN = "\x1b[36m";
-const PURPLE = "\x1b[38;2;178;148;187m";
+const CYAN = "\x1b[38;2;202;215;232m";
+const PURPLE = "\x1b[38;2;187;166;196m";
 const GREEN = "\x1b[32m";
-const YELLOW = "\x1b[33m";
+const YELLOW = "\x1b[38;2;236;198;139m";
 const RED = "\x1b[31m";
+const GRAY = "\x1b[38;2;168;168;168m";
+const SEP = `${RESET}${GRAY} · `;
 
 // Debian gets its own distro glyph on Linux, like the Claude script.
 async function osIcon(): Promise<string> {
@@ -152,8 +153,8 @@ export default function claudeStatusline(pi: ExtensionAPI) {
 		parts3.push(`${TIME_ICON} ${elapsed(Date.now() - startedAt)}`);
 
 		const rows = [row1];
-		if (parts2.length) rows.push(parts2.join(SEP));
-		rows.push(parts3.join(SEP));
+		if (parts2.length) rows.push(`${GRAY}${parts2.join(SEP)}${RESET}`);
+		rows.push(`${GRAY}${parts3.join(SEP)}${RESET}`);
 		ctx.ui.setWidget(KEY, rows, { placement: "belowEditor" });
 	}
 
