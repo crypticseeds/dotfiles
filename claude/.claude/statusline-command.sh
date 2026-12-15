@@ -68,13 +68,13 @@ in_nono=false
 if [ "${AGENT_SANDBOX:-}" = nono ] || [ -n "${NONO_PROXY_TOKEN+set}" ]; then in_nono=true; fi
 
 # Colors (status line is shown dimmed)
-bold_yellow=$'\033[1;33m'
-bold_green=$'\033[1;32m'
-cyan=$'\033[36m'
-purple=$'\033[38;2;178;148;187m' # #b294bb lilac, same as the Starship branch
-green=$'\033[32m'
-yellow=$'\033[33m'
-red=$'\033[31m'
+bold_yellow=$'\033[1;38;2;238;187;110m'
+bold_green=$'\033[1;38;2;120;199;126m'
+cyan=$'\033[38;2;95;191;223m'
+purple=$'\033[38;2;200;147;222m' # #c893de lilac, Creamy accent
+green=$'\033[38;2;120;199;126m'
+yellow=$'\033[38;2;238;187;110m'
+red=$'\033[38;2;240;119;122m'
 reset=$'\033[0m'
 
 # Colour a usage percentage: green < 50, yellow < 80, red >= 80
