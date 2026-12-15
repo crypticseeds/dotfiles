@@ -6,12 +6,29 @@
 onboarding = false
 
 [theme]
-name = "gruvbox"
+name = "terminal"
 auto_switch = false
 
 [theme.custom]
 accent = "#ddc7a1"
-
+panel_bg = "#000000"
+sidebar_bg = "#141414"
+active_row_bg = "#2e2e2e"
+selection_bg = "#3c3836"
+surface0 = "#141414"
+surface1 = "#1b1b1b"
+surface_dim = "#000000"
+overlay0 = "#2e2e2e"
+overlay1 = "#3c3836"
+text = "#e8dfd0"
+subtext0 = "#a89d8c"
+mauve = "#c893de"
+green = "#78c77e"
+yellow = "#eebb6e"
+red = "#f0777a"
+blue = "#92b0f4"
+teal = "#5fbfdf"
+peach = "#d4b896"
 [terminal]
 # Executable used for new interactive panes.
 # Empty means $SHELL, then /bin/sh.

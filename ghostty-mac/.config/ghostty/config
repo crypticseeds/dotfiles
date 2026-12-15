@@ -7,6 +7,7 @@ working-directory = ~/MEGA
 # Default Ghostty colors, with a pure black background and warm text.
 background = #000000
 foreground = #e8dfd0
+theme = creamy
 
 # Drop the folder icon from the title bar; the default transparent style
 # keeps the red/yellow/green buttons and native window tiling.
