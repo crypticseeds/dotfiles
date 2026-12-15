@@ -62,7 +62,7 @@ Each top-level directory is a stow package mirroring `$HOME`:
 | Package | Deploys to | Notes |
 |---|---|---|
 | `agents/` | `~/.agents` | AI source of truth: AGENTS.md, skills, subagents |
-| `claude/` `codex/` `cursor/` `opencode/` `pi/` `hermes/` | `~/.claude` etc. | Harness configs; stowed `--no-folding` so runtime state stays out of the repo |
+| `claude/` `codex/` `cursor/` `opencode/` `omp/` `pi/` `hermes/` | `~/.claude`, `~/.omp` etc. | Harness configs; stowed `--no-folding` so runtime state stays out of the repo |
 | `zsh/` `nvim/` `starship/` `wezterm/` `herdr/` | `~/.zshrc`, `~/.config/...` | Cross-platform |
 | `herdr-app/` | `~/.config/herdr-app` | Herdr desktop app (keys, settings); stowed `--no-folding` so the app's runtime state stays out of the repo |
 | `sheprd/` | `~/.config/sheprd/config-gpui.local.toml`, `~/.config/sheprd/themes` | Sheprd overrides and its color theme; the managed config-gpui.toml stays out of the repo |
