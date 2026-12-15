@@ -1,0 +1,29 @@
+modelRoles:
+  default: magpie/mac-2/codex/gpt-6-luna:medium
+extensions:
+  - ~/.omp/agent/extensions/claude-statusline.ts
+symbolPreset: nerd
+composer:
+  shape: claude
+  providerIcon: true
+theme:
+  dark: creamy
+  light: light
+update:
+  auto: true
+setupVersion: 3
+statusLine:
+  preset: custom
+  leftSegments: []
+  rightSegments: [ session_name ]
+  compactThinkingLevel: true
+  sessionAccent: false
+tui:
+  codexResetFireworks: false
+  reactions: true
+display:
+  toolActivity: concise
+  showTokenUsage: false
+  showTurnTime: true
+defaultThinkingLevel: medium
+hideThinkingBlock: true

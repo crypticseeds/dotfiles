@@ -2,6 +2,7 @@
 # Default Ghostty colors, with a pure black background and warm text.
 background = #000000
 foreground = #e8dfd0
+theme = creamy
 
 font-family = JetBrainsMono Nerd Font
 font-size = 12

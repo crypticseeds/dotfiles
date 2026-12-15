@@ -1,4 +1,4 @@
-# Ghostty Adventure, with a pure black background and warm text.
+# Creamy final palette — pure black background, cream text, warm selection
 palette = 0=#040404
 palette = 1=#d84a33
 palette = 2=#5da602
@@ -19,5 +19,5 @@ background = #000000
 foreground = #e8dfd0
 cursor-color = #e8dfd0
 cursor-text = #000000
-selection-background = #606060
-selection-foreground = #ffffff
+selection-background = #3c3836
+selection-foreground = #e8dfd0

@@ -33,7 +33,7 @@
     "aws-core@claude-plugins-official": false,
     "nono@nolabs-ai": true
   },
-  "theme": "dark",
+  "theme": "custom:creamy",
   "autoCompactEnabled": false,
   "autoContinueAtUsageLimit": false,
   "inputNeededNotifEnabled": true

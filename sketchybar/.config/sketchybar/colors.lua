@@ -16,6 +16,24 @@ colors.blue = 0xff15bdf9
 
 -- 2. Define Your Schemes
 local schemes = {
+	creamy = {
+		bar_color = 0x70000000,
+		accent_color = 0xffddc7a1,
+		secondary_accent = 0xffeebb6e,
+		disabled_color = 0xffa89d8c,
+		background = 0xff000000,
+		background_border = 0xff3c3836,
+		popup_background = 0xff141414,
+		popup_border = 0xff3c3836,
+		black = 0xff000000,
+		white = 0xffe8dfd0,
+		grey = 0xffa89d8c,
+		red = 0xfff0777a,
+		orange = 0xffd4b896,
+		green = 0xff78c77e,
+		yellow = 0xffeebb6e,
+		blue = 0xff92b0f4,
+	},
 	gruvbox = {
 		bar_color = 0x70282828,
 		accent_color = 0xffd79921,
