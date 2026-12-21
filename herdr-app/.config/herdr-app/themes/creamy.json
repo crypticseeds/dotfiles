@@ -25,6 +25,7 @@
     "accent": "#ddc7a1",
     "canvas": "#000000",
     "chrome": "#000000",
+    "foreground": "#e8dfd0",
     "selected": "#3c3836",
     "surface": "#000000"
   }
