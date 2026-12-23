@@ -460,7 +460,7 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           // The space's number, as in the collapsed rail: what alt-N selects. A fixed column, also for worktree rows.
-          .child(div().w(14).flex_none().text_center().text_size(12).text_color(on ? t.foreground : t.muted).child(String(i + 1)))
+          .child(div().w(18).flex_none().whitespace_nowrap().text_center().text_size(12).text_color(on ? t.foreground : t.muted).child(String(i + 1)))
           .when(Boolean(tree), el => el.child(div().w(13).flex_none()).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
           .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
@@ -480,7 +480,7 @@ export default class Spaces extends View {
       .when(w.active, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
       .on_click(() => run("space.select", { id: w.id }))
-      // Roomy rail: fixed slots (badge 16, number 14, status 14) so the columns line up with the agents rail.
+      // Roomy rail: fixed slots (badge 16, number 18, status 14) so the columns line up with the agents rail.
       // A worktree space shows the tree line in the badge slot, under its repo's badge.
       .when(roomy() && !tree, (el) => el.items_center()
         .child(h_flex().size(16).flex_none().rounded(4).bg(fill).items_center().justify_center()
@@ -490,7 +490,7 @@ export default class Spaces extends View {
           .child(div().w(8).h(13).ml(7).border_l(1.5).border_b(1.5).border_color(t.input)
             .when(tree === "\u2514\u2500", (line) => line.rounded_bl(6)))
           .when(tree !== "\u2514\u2500", (col) => col.child(div().w(8).h(13).ml(7).border_l(1.5).border_color(t.input)))))
-      .when(numbered(), (el) => el.child(div().when(roomy(), (n) => n.w(14).flex_none().text_center())
+      .when(numbered(), (el) => el.child(div().when(roomy(), (n) => n.w(18).flex_none().whitespace_nowrap().text_center())
         .text_color(w.active ? t.foreground : t.muted).child(String(i + 1))))
       .when(named(), (el) => el.child(div().flex_1().min_w(0).truncate()
         .text_color(w.active ? t.foreground : t.muted).child(w.name)))

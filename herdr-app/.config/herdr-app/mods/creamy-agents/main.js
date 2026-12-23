@@ -225,7 +225,7 @@ export default class Agents extends View {
       .hover((s) => s.bg(t.hover))
       .on_click(() => this.peek(k.address))
       .child(railTreeLine(t, l === "└"))
-      .child(h_flex().w(14).flex_none().justify_center().when(Boolean(pic), (el) => el.child(pic)))
+      .child(h_flex().w(18).flex_none().justify_center().when(Boolean(pic), (el) => el.child(pic)))
       .when(named(), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted)
         .child(k.name || k.template || k.program?.name || k.address)))
       .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: kidStatus(k, this.listed) }, true)));
@@ -328,9 +328,9 @@ export default class Agents extends View {
           .gap(4)
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          // Fixed slots (icon 16, number 14, status 14) so the columns line up with the spaces rail.
+          // Fixed slots (icon 16, number 18, status 14) so the columns line up with the spaces rail.
           .child(h_flex().size(16).flex_none().items_center().justify_center().when(pic != null, (el) => el.child(icon(a.program, 14, t.foreground))))
-          .when(numbered(), (el) => el.child(div().w(14).flex_none().text_center().text_color(t.muted).child(String(i + 1))))
+          .when(numbered(), (el) => el.child(div().w(18).flex_none().whitespace_nowrap().text_center().text_color(t.muted).child(String(i + 1))))
           .when(named(), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(a.space_name)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
