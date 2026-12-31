@@ -7,9 +7,34 @@
   "permissions": {
     "defaultMode": "auto"
   },
-  "model": "sonnet",
+  "model": "pi/ollama-cloud/deepseek-v4.1-flash:1214",
+  "effortLevel": "high",
   "env": {
-    "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"
+    "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3425",
+    "ANTHROPIC_AUTH_TOKEN": "local-magpie"
+  },
+  "modelSettings": {
+    "pi/ollama-cloud/deepseek-v4.1-flash:1214": { "effortLevel": "high" },
+    "pi/ollama-cloud/glm-5.4": { "effortLevel": "medium" },
+    "pi/ollama-cloud/inkling-2-small": { "effortLevel": "medium" },
+    "pi/ollama-cloud/kimi-k3.1-pro": { "effortLevel": "medium" }
+  },
+  "availableModels": [
+    "pi/ollama-cloud/deepseek-v4.1-flash:1214",
+    "pi/ollama-cloud/glm-5.4",
+    "pi/ollama-cloud/inkling-2-small",
+    "pi/ollama-cloud/kimi-k3.1-pro"
+  ],
+  "enforceAvailableModels": true,
+  "modelPicker": {
+    "replaceBuiltInOptions": true,
+    "options": [
+      { "model": "pi/ollama-cloud/deepseek-v4.1-flash:1214", "label": "DeepSeek V4.1 Flash" },
+      { "model": "pi/ollama-cloud/glm-5.4", "label": "GLM-5.4" },
+      { "model": "pi/ollama-cloud/inkling-2-small", "label": "Inkling 2 Small" },
+      { "model": "pi/ollama-cloud/kimi-k3.1-pro", "label": "Kimi K3.1 Pro" }
+    ]
   },
   "hooks": {
     "SessionStart": [
