@@ -17,8 +17,13 @@ subcommands" or look at files, so this guard covers what they cannot, for two co
   - destruction: recursive rm, git reset --hard / clean / history rewrites / force push (except
     --force-with-lease to a branch other than main/master), gh deletes and `pr merge --admin`, and the live
     infrastructure tools (terraform, aws, kubectl, helm, docker) limited to read-only subcommands.
-`hc run [flags] -- <cmd>` (Herdr Core starts <cmd> outside any sandbox) gets the same checks on <cmd>, plus
-the secret_print_patterns of the policy (the harness deny rules only see `hc`, not the command inside it).
+`hc run [flags] -- <cmd>`, `hc exec [flags] -- <cmd>` and `rex run|split|window new [flags] -- <cmd>` (Herdr Core and
+Rex start <cmd> outside any sandbox) get the same checks on <cmd>, plus the secret_print_patterns of the policy (the
+harness deny rules only see `hc`/`rex`, not the command inside it). `hc file read <path>` may not read a secret store;
+`hc file write|edit <path>` and `rex cp` may not write one, agent config or a system path; `hc connect`, `hc server`,
+`hc update` and `hc machine` are denied (the raw protocol, the core's lifecycle, its binary, its machines). Rex allows
+its read, capture, wait, send, run, split, window and block verbs and denies the rest (api, do, server, open, forward,
+kill, ...: REX_ALLOWED).
 Accident-level: shell commands that write agent config the sandbox cannot protect (.mcp.json, opencode.json,
 .envrc, .omp/, .claude/ except .claude/worktrees/) are denied, so a missing file cannot be planted.
 With policy flag explain_sandboxed_chains (Claude's own bwrap sandbox only) it also explains, instead of
@@ -45,7 +50,6 @@ CREDITS_UNTIL = ""  # last day (YYYY-MM-DD) `coderabbit --use-credits` is allowe
 EXCLUDED = []       # the Claude sandbox's excludedCommands
 HOOKS_PATHS = {}    # repo dir -> the repo-local core.hooksPath its config may set
 EXPLAIN = True      # explain chains that run sandboxed (policy flag, and only for the claude harness)
-BROKER = ""         # agent-hc's path: where it is installed, agents reach Herdr Core only through it (plain hc refused)
 SECRET_RX = []
 SECRET_DIRS = set()
 SECRET_PRINT_PATTERNS = []  # command-line globs that print secrets (same semantics as the harness deny rules)
@@ -59,8 +63,8 @@ OUTSIDE = {"git", "gh", "pre-commit", "aws", "terraform", "tofu", "kubectl", "he
 OUTSIDE.add("git-in")
 # agent-delegate runs outside the sandbox too: no VAR= prefix may steer it (PYTHONPATH, PATH, XDG_RUNTIME_DIR)
 OUTSIDE.add("agent-delegate")
-# agent-hc (the broker client) too: what it asks for is checked by the broker, but no VAR= may steer it
-OUTSIDE.add("agent-hc")
+# hc and rex run outside the sandbox (their sockets are blocked inside it): check_hc / check_rex below
+OUTSIDE.update(("hc", "rex"))
 # Claude Code never exempts a git command with one of these global options from the sandbox
 GIT_REDIRECT = ("-C", "-c", "--git-dir", "--work-tree")
 GIT_READ_SUBS = {"status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame",
@@ -186,11 +190,10 @@ def _regex(glob):
 
 def set_policy(p):
     global SECRET_GLOBS, REPO_ROOTS, CREDITS_UNTIL, EXCLUDED, HOOKS_PATHS, EXPLAIN, SECRET_RX, SECRET_DIRS
-    global SECRET_PRINT_PATTERNS, SECRET_PRINT_RX, BROKER
+    global SECRET_PRINT_PATTERNS, SECRET_PRINT_RX
     SECRET_GLOBS, REPO_ROOTS = list(p["secret_globs"]), list(p["repo_roots"])
     CREDITS_UNTIL, EXCLUDED = p["coderabbit_credits_until"], list(p["excluded_commands"])
     HOOKS_PATHS, EXPLAIN = dict(p["hooks_paths"]), p["explain_sandboxed_chains"]
-    BROKER = p.get("hc_broker") or ""
     SECRET_RX = [_regex(g) for g in SECRET_GLOBS]
     SECRET_PRINT_PATTERNS = list(p["secret_print_patterns"])
     # `*` matches anything (also across spaces), the rest is literal, the whole line must match; case-insensitive
@@ -551,31 +554,323 @@ def check_docker(pos, args, cwd):
             check_bind(kv.get("source") or kv.get("src") or "/", root, cwd)
 
 
-# hc run flags that take a value (`--flag=value` needs no skipping)
+# hc run flags that take a value (`--flag=value` needs no skipping); hc exec: --on, --cwd, --env, --timeout
 HC_VALUE_FLAGS = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
+HC_EXEC_FLAGS = {"--on", "--cwd", "--env", "--timeout"}
+# hc subcommands an agent may not use (hc 0.1.23), with the reason
+HC_DENY = {
+    "connect": "speaks the raw core protocol over stdin/stdout, which reaches every terminal and method",
+    "server": "starts, stops or restarts the core: its lifecycle stays with the owner",
+    "update": "swaps the hc binary and restarts",
+    "machine": "adds, removes or updates the machines hc reaches over ssh",
+}
+# hc file write|edit and rex cp destinations: nothing may write here through a command that runs outside the
+# sandbox, whatever the sandbox would say (accident level). System directories, the owner's config, shell
+# and program directories, and any .git (a hook or config planted there runs unsandboxed).
+SYSTEM_PREFIXES = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev", "/run",
+                   "/var", "/opt", "/root", "/srv", "/mnt")
+HOME_PREFIXES = (".ssh", ".gnupg", ".local/bin", ".local/lib", ".config", ".claude", ".agents", ".codex", ".omp",
+                 ".herdr", ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile", ".profile", ".gitconfig")
 SHELLS = re.compile(r"(ba|z|da|k)?sh")
+
+
+def check_inner(inner, cwd):
+    """The program `hc run|exec` or `rex run|split|window new` starts outside every sandbox: checked like any command
+    here, plus the secret-print patterns (the harness rules saw only the launcher)."""
+    if len(inner) == 1 and re.search(r"\s", inner[0]):  # one string: may be a whole command line
+        check_command(inner[0], cwd, explain=False, outside=True)
+    check_segment(inner, cwd, outside=True)
+    plain = unwrap(inner)
+    if plain and plain[0] and SHELLS.fullmatch(os.path.basename(plain[0][0])):
+        body = shell_c_body(plain[0])
+        if body is not None:
+            check_command(body, chdir(cwd, plain[2]), explain=False, outside=True)
+
+
+def launcher_parts(args, value_flags):
+    """`[flags] [--] <cmd...>`: (the flags before `--`, the command after it; without `--` the words after the flags)."""
+    if "--" in args:
+        at = args.index("--")
+        return args[:at], args[at + 1:]
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in value_flags and "=" not in args[i] else 1
+    return args[:i], args[i:]
+
+
+def flag_cwd(flags, cwd):
+    """The working directory a `--cwd` (hc run, hc exec, hc file) or `-c`/`--cwd` (rex run) flag names: the inner
+    command runs there, so relative inner paths resolve against it."""
+    i = 0
+    while i < len(flags):
+        a = flags[i]
+        if a in ("--cwd", "-c") and i + 1 < len(flags):
+            cwd = os.path.join(cwd, os.path.expanduser(flags[i + 1]))
+            i += 1
+        elif a.startswith("--cwd="):
+            cwd = os.path.join(cwd, os.path.expanduser(a.split("=", 1)[1]))
+        elif re.fullmatch(r"-c\S+", a):
+            cwd = os.path.join(cwd, os.path.expanduser(a[2:]))
+        i += 1
+    return cwd
+
+
+# Programs that run another program after their own flags: unwrapped (bounded) before a command is checked, so
+# `env PATH=/tmp/x sh -c '...'` or `timeout 5 rm -rf x` is checked as the shell or rm it starts. Flags of these
+# wrappers are skipped; a wrapper's value flags take the next word. `timeout` drops its duration word.
+# GNU `env -S`/`--split-string 'CMD...'` carries the whole command line in one word: it is split like a shell
+# would and spliced into the argv (a string that does not parse is denied), so `env -S 'sh -c "..."'` is checked
+# as that shell. `env -C DIR`/`--chdir[=]DIR` names the directory the command starts in.
+WRAPPERS = {"env", "command", "time", "nohup", "nice", "setsid", "exec", "builtin", "timeout", "xargs", "stdbuf"}
+WRAPPER_VALUE_FLAGS = {"env": {"-u", "-C", "--unset", "--chdir"}, "time": {"-o", "-f", "--format"},
+                       "nice": {"-n", "--adjustment"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
+                       "xargs": {"-I", "-n", "-P", "-d", "-E", "-L", "-s", "-a", "--max-args", "--max-procs", "--arg-file"},
+                       "setsid": {"-w"}, "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"}}
+ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+DURATION = re.compile(r"\d+(\.\d+)?[smhd]?")
+
+
+def env_split_strings(rest):
+    """env's `-S X`, `-SX`, `--split-string X` and `--split-string=X`: the words of each split string replace the
+    option in the argv, in place."""
+    out, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-S", "--split-string") and i + 1 < len(rest):
+            value, step = rest[i + 1], 2
+        elif a.startswith("--split-string="):
+            value, step = a.split("=", 1)[1], 1
+        elif a.startswith("-S") and a != "-S":
+            value, step = a[2:], 1
+        else:
+            out.append(a)
+            i += 1
+            continue
+        try:
+            out += shlex.split(value)
+        except ValueError:
+            deny("env -S: cannot parse the split string (unbalanced quotes): write the command out")
+        i += step
+    return out
+
+
+def unwrap(words, limit=8):
+    """(the command the wrappers in `words` start, the VAR=value assignments given to them, the `env -C`
+    directories they name), or None when no wrapper leads. Bounded: more than `limit` nested wrappers also return
+    None (check_segment denies those)."""
+    out, env, chdirs, depth = list(words), [], [], 0
+    while out:
+        while out and ENV_ASSIGN.match(out[0]):
+            env.append(out.pop(0))
+        if not out or os.path.basename(out[0]) not in WRAPPERS:
+            return (out, env, chdirs) if depth else None
+        depth += 1
+        if depth > limit:
+            return None
+        name, rest = os.path.basename(out[0]), out[1:]
+        if name == "env":
+            rest = env_split_strings(rest)
+        values = WRAPPER_VALUE_FLAGS.get(name, set())
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            a = rest[i]
+            if name == "env" and a in ("-C", "--chdir") and i + 1 < len(rest):
+                chdirs.append(rest[i + 1])
+            elif name == "env" and a.startswith("--chdir="):
+                chdirs.append(a.split("=", 1)[1])
+            i += 2 if a in values and "=" not in a else 1
+        rest = rest[i:]
+        if name == "timeout" and rest and DURATION.fullmatch(rest[0]):
+            rest = rest[1:]
+        if not rest:  # the wrapper runs nothing (`env`, `nohup`): it is the command, and `env` prints the environment
+            return out, env, chdirs
+        out = rest
+    return out, env, chdirs
+
+
+def chdir(cwd, dirs):
+    """The `env -C` directories, applied in order, for resolving relative paths of the command they precede."""
+    for d in dirs:
+        cwd = os.path.join(cwd, os.path.expanduser(d))
+    return cwd
 
 
 def check_hc_run(args, cwd):
     """`hc run [flags] [--] <cmd...>`: Herdr Core starts <cmd> outside every sandbox, so it gets the checks any
     command here gets. A bare `hc run` (the machine's shell) and a template name have nothing to check."""
-    i = 0
-    while i < len(args) and args[i] != "--" and args[i].startswith("-"):
-        if args[i].startswith("--cwd="):
-            cwd = os.path.join(cwd, os.path.expanduser(args[i].split("=", 1)[1]))
-        elif args[i] == "--cwd" and i + 1 < len(args):
-            cwd = os.path.join(cwd, os.path.expanduser(args[i + 1]))
-        i += 2 if args[i] in HC_VALUE_FLAGS else 1
-    inner = args[i + 1:] if args[i:i + 1] == ["--"] else args[i:]
-    if not inner:
+    flags, inner = launcher_parts(args, HC_VALUE_FLAGS)
+    if inner:
+        check_inner(inner, flag_cwd(flags, cwd))
+
+
+def check_hc_exec(args, cwd):
+    """`hc exec [--on m] [--cwd d] [--env K=V] [--timeout s] [-i] [--] <cmd...>`: one program, no terminal, outside
+    every sandbox: the same checks as hc run. `--env NAME=VALUE` sets a variable on top of the core's environment, so
+    like a `NAME=` prefix only the harmless names are allowed."""
+    flags, inner = launcher_parts(args, HC_EXEC_FLAGS)
+    for v in flag_values(flags, ("--env",)):
+        if not ENV_OK.fullmatch(v):
+            deny("hc exec --env %s: it runs outside the sandbox, so it takes the environment as it is" % v)
+    if inner:
+        check_inner(inner, flag_cwd(flags, cwd))
+
+
+def dangerous_destination(path, cwd):
+    """Why <path> may not be written by hc file write|edit or rex cp, or None (see SYSTEM_PREFIXES). Every
+    HOME_PREFIXES entry matches the path itself and anything below it (`~/.local/bin`, `~/.local/bin/hc`)."""
+    if re.search(r"[$`]", path):  # the shell expands it after this check, outside the sandbox
+        return "a shell variable or substitution the guard cannot resolve: write the path out"
+    real = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    if real.startswith(HOME + os.sep):
+        rel = real[len(HOME) + 1:]
+        hit = next((p for p in HOME_PREFIXES if rel == p or rel.startswith(p + "/")), None)
+        if hit:
+            return "~/%s is the owner's config, shell or program directory" % hit
+    if any(real == s or real.startswith(s + "/") for s in SYSTEM_PREFIXES):
+        return "%s is a system directory" % ("/" + real.lstrip("/").split("/")[0])
+    if ".git" in real.split(os.sep):
+        return "it reaches .git, where a hook or config planted there runs outside the sandbox"
+    return None
+
+
+# their values are not the path (`--cwd`: where a relative path starts)
+HC_FILE_FLAGS = ("--on", "--cwd", "--offset", "--limit", "--old", "--new")
+
+
+def check_hc_file(args, cwd):
+    """`hc file read|write|edit [--on m] [--cwd d] <path>`: a file here or on a machine (the options follow the
+    verb; `hc file` itself takes only --json). read may not read a secret store; write and edit may not write one,
+    agent config, or a system path."""
+    args = list(args)
+    while args and args[0] in ("--json", "-h", "--help"):
+        args.pop(0)
+    if args and args[0].startswith("-"):
+        deny("hc file: --on, --cwd and the other options go after read, write or edit (`hc file write --on m <path>`)")
+    if not args:
+        return  # `hc file --help`
+    verb = args[0]
+    if verb not in ("read", "write", "edit"):
+        deny("hc file %s is not read, write or edit" % verb)
+    rest = args[1:]
+    taken = flag_values(rest, HC_FILE_FLAGS)
+    pos = [a for a in rest if not a.startswith("-") and a not in taken]
+    if len(pos) != 1:
+        deny("hc file %s takes exactly one path" % verb)
+    path = pos[0]
+    cwd = flag_cwd(rest, cwd)
+    check_args("hc", [path], cwd)
+    if verb == "read":
         return
-    if len(inner) == 1 and re.search(r"\s", inner[0]):  # one string: may be a whole command line
-        check_command(inner[0], cwd, explain=False, outside=True)
-    check_segment(inner, cwd, outside=True)
-    if SHELLS.fullmatch(os.path.basename(inner[0])):
-        body = shell_c_body(inner)
-        if body is not None:
-            check_command(body, cwd, explain=False, outside=True)
+    check_write_target(path, cwd)
+    why = dangerous_destination(path, cwd)
+    if why:
+        deny("hc file %s %s: %s" % (verb, path, why))
+
+
+def check_hc_put(args, cwd):
+    """`hc put <terminal> <file>`: sends a local file beside a terminal. The file may not come from a secret store."""
+    pos = [a for a in args if not a.startswith("-")]
+    if len(pos) != 2:
+        deny("hc put takes exactly TERMINAL FILE")
+    if re.match(r"[/~.]", pos[0]):
+        deny("hc put %s: the first argument is a terminal (t7, a name), not a path" % pos[0])
+    check_args("hc", [pos[1]], cwd)
+
+
+def check_hc(args, cwd):
+    """`hc <sub> [args]`: run, exec, file and put are checked, connect, server, update and machine are denied, and the
+    terminal commands (ls, get, read, send, wait, kill, rm, ...) run as they are: the owner keeps default hc."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):  # --json and the like before the verb
+        i += 1
+    rest = args[i:]
+    if not rest or rest[0].startswith("-"):
+        return  # `hc` (attach), `hc --help`
+    sub = rest[0]
+    if sub in HC_DENY:
+        deny("hc %s %s (use hc run, exec, file, put and the terminal commands)" % (sub, HC_DENY[sub]))
+    if sub == "run":
+        check_hc_run(rest[1:], cwd)
+    elif sub == "exec":
+        check_hc_exec(rest[1:], cwd)
+    elif sub == "file":
+        check_hc_file(rest[1:], cwd)
+    elif sub == "put":
+        check_hc_put(rest[1:], cwd)
+
+
+# rex (1.0.1): the verbs an agent may use. Everything else is denied: `api` and `do` call raw methods and run Lua,
+# `server`, `skill`, `config`, `hosts` and `login-server` manage the server and its setup, `open` and `forward` act
+# on the owner's desktop and ports (ssh-agent), `new`, `kill` and the session, window and layout verbs change what
+# the owner sees. cp is checked on its own (check_rex_cp); run, split and window new start a program (check_rex_run).
+REX_ALLOWED = {"ls", "list", "whoami", "version", "help", "completion", "actions", "events", "capture", "wait", "send",
+               "send-key", "run", "split", "window ls", "window list", "window inspect", "window new",
+               "block ls", "block list", "block inspect", "block types", "block new", "block send", "block send-key",
+               "block capture", "block stream", "block rename", "block close"}
+# global options before the verb; -S/--server (another Rex server) is denied
+REX_GLOBAL_FLAGS = {"-C", "--client", "--timeout", "--color"}
+# run/split/window new flags that take a value (`--flag=value` needs no skipping)
+REX_RUN_FLAGS = {"--split", "--ratio", "-b", "--block", "-s", "--session", "-w", "--window", "-c", "--cwd", "--shell",
+                 "--env", "--label"}
+
+
+def check_rex(args, cwd):
+    """`rex [global flags] <verb> [args]`."""
+    before = args[:args.index("--")] if "--" in args else args
+    if any(a in ("-S", "--server") or a.startswith(("-S", "--server=")) for a in before):
+        deny("rex --server: agents work on this machine's own Rex server")
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in REX_GLOBAL_FLAGS and "=" not in args[i] else 1
+    rest = args[i:]
+    if not rest or rest[0].startswith("-"):
+        return  # `rex --help`
+    verb, two = rest[0], " ".join(rest[:2])
+    if verb == "cp":
+        check_rex_cp(rest[1:], cwd)
+    elif verb in ("run", "split") or two == "window new":
+        check_rex_run(rest[1:] if verb != "window" else rest[2:], cwd)
+    elif verb not in REX_ALLOWED and two not in REX_ALLOWED:
+        deny("rex %s is not on the agent's Rex list (reads, capture, wait, send, run, split, window new, block ...): the "
+             "owner manages the server, sessions and layout" % two)
+
+
+def check_rex_run(args, cwd):
+    """`rex run|split|window new [flags] [--] <cmd...>`: Rex starts <cmd> outside every sandbox, so it gets the
+    checks any command here gets. Without a command (a shell, or window new's label alone) there is nothing to
+    check. `--env NAME` copies a host variable into the terminal, `--shell <path>` would run a file as the login
+    environment: both are refused."""
+    flags, inner = launcher_parts(args, REX_RUN_FLAGS)
+    for v in flag_values(flags, ("--env",)):  # the same names a `NAME=` prefix may set (PATH, LD_PRELOAD: no)
+        if "=" not in v:
+            deny("rex run --env %s copies a host environment variable into the terminal (pass NAME=value)" % v)
+        if not ENV_OK.fullmatch(v):
+            deny("rex run --env %s: it runs outside the sandbox, so it takes the environment as it is" % v)
+    for v in flag_values(flags, ("--shell",)):
+        if re.search(r"[/~]", v) or v.startswith("."):
+            deny("rex run --shell %s runs a file as the terminal's login environment" % v)
+    if inner:
+        check_inner(inner, flag_cwd(flags, cwd))
+
+
+def check_rex_cp(args, cwd):
+    """`rex cp [-r] SRC... DEST`: exactly one side is on the server (`:path`, `host:path`). Every path of both
+    sides is checked with its server prefix removed: a source may not read a secret store; a destination may not
+    write one, agent config or a system path (the server's home is checked like this one's)."""
+    pos = [a for a in args if not a.startswith("-")]
+    if len(pos) < 2:
+        deny("rex cp takes SRC... DEST")
+    remote = [bool(re.match(r"[A-Za-z0-9_.-]*:", a)) for a in pos]
+    if not (all(remote[:-1]) and not remote[-1] or not any(remote[:-1]) and remote[-1]):
+        deny("rex cp: exactly one side must be on the server (`:path`), the other on this machine")
+    paths = [re.sub(r"^[A-Za-z0-9_.-]*:", "", a) for a in pos]
+    for src in paths[:-1]:
+        check_args("rex", [src], cwd)
+    check_args("rex", [paths[-1]], cwd)
+    check_write_target(paths[-1], cwd)
+    why = dangerous_destination(paths[-1], cwd)
+    if why:
+        deny("rex cp %s: %s" % (pos[-1], why))
 
 
 def shell_c_body(words):
@@ -632,30 +927,35 @@ def check_segment(t, cwd, outside=False):
         env, t = env + [t[0]], t[1:]
     if not t:
         return
+    plain = unwrap(t)
+    if plain is None and os.path.basename(t[0]) in WRAPPERS:  # only the depth limit returns None for a wrapper
+        deny("more than 8 wrappers (`env`, `timeout`, ...) before the command: write the command out")
+    if plain:
+        t, env, cwd = plain[0], env + plain[1], chdir(cwd, plain[2])
+    if not t:
+        return
     tool, args = os.path.basename(t[0]), t[1:]
-    if outside:  # started by hc run: the harness rules saw only `hc`, so the secret-printing commands are checked here
+    if outside:  # started by hc run or rex run: the harness rules saw only the launcher, so the secret-printing commands are checked here
         line = " ".join(t)
         if any(rx.fullmatch(line) for rx in SECRET_PRINT_RX):
-            deny("`%s` prints secrets (hc run starts it outside every sandbox)" % line)
+            deny("`%s` prints secrets (hc run / rex run start it outside every sandbox)" % line)
     check_protected_writes(tool, args, cwd)
     # excluded too, but with no argument rules: PATH= and friends could still swap what runs outside the sandbox
-    if BROKER and tool in ("hc", "herdr-core") and os.path.exists(BROKER):
-        deny("plain hc is not available to agents here; agent-hc takes the same flags and the job is still a visible "
-             "child terminal. `hc run --bg --name N --cwd D -- CMD` -> `agent-hc job --bg --name N --cwd D -- CMD` "
-             "(gh, coderabbit, doppler, modal: `agent-hc approved --bg --name N --cwd D -- CMD`); an agent worker -> "
-             "`agent-delegate` (pi-box-delegation skill); `hc wait|read|send|kill|rm|ls` -> `agent-hc wait|read|...`. "
-             "Do not fall back to a shell &, nohup or your harness's background feature")
     if tool in ("hc", "herdr", "agent-clean"):
         steer = [e for e in env if not (ENV_OK.fullmatch(e) or e.startswith("HC_SESSION="))]
-        if steer:
-            deny("%s= prefix on %s: it runs outside the sandbox, so it takes the environment as it is"
-                 % (steer[0].split("=")[0], tool))
-    if tool == "hc" and args[:1] == ["run"]:
-        check_hc_run(args[1:], cwd)
+    elif tool == "rex":  # REX_BLOCK, REX_SERVER and friends are set by Rex itself, never by the caller
+        steer = [e for e in env if not ENV_OK.fullmatch(e)]
+    if tool in ("hc", "herdr", "agent-clean", "rex") and steer:
+        deny("%s= prefix on %s: it runs outside the sandbox, so it takes the environment as it is"
+             % (steer[0].split("=")[0], tool))
     if tool == "rm" or (tool not in OUTSIDE and "rm" in args):
         tail = args[args.index("rm") + 1:] if tool != "rm" else args
         if any(a == "--recursive" or (re.fullmatch(r"-[A-Za-z]+", a) and re.search("[rR]", a)) for a in tail):
             deny("recursive rm: list the paths for the owner to delete")
+    if outside and SHELLS.fullmatch(tool):  # a shell body started outside every sandbox, also behind wrappers
+        body = shell_c_body(t)
+        if body is not None:
+            check_command(body, cwd, explain=False, outside=True)
     if tool == "ansible-playbook" and not set(args) & {"--check", "-C", "--syntax-check", "--list-tasks",
                                                       "--list-hosts", "--list-tags"}:
         deny("ansible-playbook only with --check, --syntax-check or --list-* (the owner applies)")
@@ -663,10 +963,12 @@ def check_segment(t, cwd, outside=False):
         check_args(tool, [t[0]] + args if "/" in t[0] else args, cwd)
     if tool not in OUTSIDE:
         return
-    bad_env = [e for e in env if not ENV_OK.fullmatch(e)]
+    bad_env = [e for e in env if not ENV_OK.fullmatch(e) and not (tool == "hc" and e.startswith("HC_SESSION="))]
     if bad_env:
         deny("%s= prefix on %s: use a flag instead (git -C <dir>, --git-dir)" % (bad_env[0].split("=")[0], tool))
     check_args(tool, args, cwd)
+    if tool in ("hc", "rex"):  # their own subcommands (check_hc, check_rex); the generic lists below are not theirs
+        return check_hc(args, cwd) if tool == "hc" else check_rex(args, cwd)
     if tool == "git-in":
         target = os.path.realpath(os.path.join(cwd, os.path.expanduser(args[0]))) if args else ""
         roots = [os.path.realpath(os.path.expanduser(r)) for r in REPO_ROOTS]
@@ -685,7 +987,7 @@ def check_segment(t, cwd, outside=False):
         for a in args:
             for uri in re.findall(r"file://([^\"'\s?#]+)", a):
                 check_args(tool, [urllib.parse.unquote(uri)], cwd)
-    if tool in ("pre-commit", "coderabbit", "opencode", "omp", "agent-delegate", "agent-hc"):
+    if tool in ("pre-commit", "coderabbit", "opencode", "omp", "agent-delegate", "hc", "rex"):
         return
     pos = positionals(tool, args)
     one, two = pos[:1], " ".join(pos[:2])
@@ -950,6 +1252,90 @@ def selftest():
         ("docker run --rm app", "claude", False), ("docker run --rm -v ./src:/app/src app", "claude", False),
         ("hc run --bg --name t -- git status", "claude", False), ("hc run", "claude", False),
         ("git-in %s status" % repo, "claude", False),
+        # plain hc (no broker): the terminal commands and a child job run; connect, server, update and machine do not
+        ("hc ls", "claude", False), ("hc run --bg --name t -- make test", "claude", False), ("hc wait t", "claude", False),
+        ("hc --json read --lines 80 t", "claude", False),
+        ("hc connect", "claude", True), ("hc server stop", "claude", True), ("hc server status", "claude", True),
+        ("hc update", "claude", True), ("hc machine add vps", "claude", True),
+        # hc exec: one program, no terminal, outside every sandbox
+        ("hc exec --on agents-box --timeout 5 -- sh -ec 'head -n1 /proc/stat'", "claude", False),
+        ("hc exec -- git reset --hard", "claude", True), ("hc exec -- rm -rf build", "opencode", True),
+        ("hc exec -- kubectl get secret x -o yaml", "omp", True), ("hc exec -- cat values.yaml", "claude", True),
+        ("hc exec --env LD_PRELOAD=/tmp/x.so -- ls", "claude", True), ("hc exec --env NO_COLOR=1 -- ls", "claude", False),
+        # hc file: no secret read, no secret, agent-config or system write
+        ("hc file read ~/.aws/credentials", "claude", True), ("hc file read --on agents-box /etc/hosts", "claude", False),
+        ("hc file read values.yaml", "opencode", True),
+        ("hc file write ~/.ssh/authorized_keys", "claude", True), ("hc file edit /etc/hosts --old a --new b", "claude", True),
+        ("hc file write .mcp.json", "claude", True), ("hc file write notes.txt", "claude", False),
+        ("hc file delete x", "claude", True),
+        # hc put <terminal> <file>: the file may not come from a secret store
+        ("hc put t1 ~/.ssh/id_ed25519", "claude", True), ("hc put t1 ./report.txt", "claude", False),
+        ("hc put ./report.txt t1", "claude", True),
+        # rex: run, split and window new start the program outside every sandbox (same checks as hc run)
+        ("rex run -c . --label t --focus=false --json -- make test", "claude", False),
+        ("rex run -c . --label t --json -- git push --force origin x", "claude", True),
+        ("rex run -c . --json -- rm -rf build", "opencode", True), ("rex run -- cat values.yaml", "claude", True),
+        ("rex run -- kubectl get secret x -o yaml", "claude", True), ("rex run 'git clean -fd'", "claude", True),
+        ("rex split -b anchor --json -- make test", "claude", False), ("rex split -- docker run --privileged app", "claude", True),
+        ("rex window new t -c . --json -- make test", "claude", False),
+        ("rex window new t -- bash -c 'git clean -fd'", "claude", True), ("rex split", "claude", False),
+        ("rex run --env GITHUB_TOKEN -- make test", "claude", True), ("rex run --shell /tmp/env.sh -- make test", "claude", True),
+        # rex: reads, capture, wait and send run; raw api, server and setup management, the owner's desktop and
+        # layout, other servers and unsafe copies do not
+        ("rex block ls --json", "claude", False), ("rex block inspect b1 --json", "claude", False),
+        ("rex --autostart=false --timeout 3s block inspect b1 --json", "claude", False),
+        ("rex whoami --json", "claude", False), ("rex capture -b b1 --trim", "claude", False),
+        ("rex wait b1 --for 30s --json", "claude", False), ("rex send -b b1 'done'", "claude", False),
+        ("rex window inspect w1 --json", "claude", False), ("rex block close b1", "claude", False),
+        ("rex api call server.status", "claude", True), ("rex api list", "claude", True),
+        ("rex server status", "claude", True), ("rex server restart", "claude", True), ("rex do -e 'return 1'", "claude", True),
+        ("rex open https://example.com", "claude", True), ("rex forward ssh-agent", "claude", True),
+        ("rex skill setup", "claude", True), ("rex kill work", "claude", True), ("rex focus b1", "claude", True),
+        ("rex session new", "claude", True), ("rex -S other ls", "claude", True),
+        ("rex cp ~/.ssh/id_rsa :x/", "claude", True), ("rex cp -r ~/.aws :b/", "claude", True),
+        ("rex cp ./report.txt :docs/", "claude", False), ("rex cp :out/x.tar.gz .", "claude", False),
+        ("rex cp :out/x.tar.gz ~/.zshrc", "claude", True), ("rex cp :out/x .mcp.json", "claude", True),
+        ("rex cp :out/x /etc/hosts", "claude", True),
+        # env prefixes on what runs outside the sandbox (HC_SESSION is hc's own addressing)
+        ("PATH=/tmp/x hc ls", "claude", True), ("HC_SOCKET=/tmp/x.sock hc ls", "claude", True),
+        ("HC_SESSION=t1 hc ls", "claude", False), ("REX_SERVER=/tmp/x.sock rex ls", "claude", True),
+        ("NO_COLOR=1 rex ls", "claude", False), ("PATH=/tmp/x agent-delegate resources", "claude", True),
+        ("agent-delegate resources", "claude", False),
+        # wrappers before the command (env, timeout, nohup, nice), GNU env -S split strings, env -C: the command
+        # they start is what is checked
+        ("hc run -- env PATH=/tmp/x sh -c 'cat ~/.aws/credentials'", "claude", True),
+        ("rex run -- env PATH=/tmp/x sh -c 'cat ~/.aws/credentials'", "claude", True),
+        ("hc run -- bash -c 'env PATH=/tmp/x sh -c \"cat ~/.aws/credentials\"'", "claude", True),
+        ("hc run -- env -S 'sh -c \"cat ~/.aws/credentials\"'", "claude", True),
+        ("hc run -- env --split-string='sh -c \"cat ~/.aws/credentials\"'", "claude", True),
+        ("rex run -- env -S 'sh -c \"cat ~/.aws/credentials\"'", "claude", True),
+        ("rex split -- env --split-string=\"sh -c 'cat ~/.aws/credentials'\"", "claude", True),
+        ("rex window new t -- env -S \"env -S 'sh -c \\\"git clean -fd\\\"'\"", "claude", True),
+        ("hc exec -- env -S'rm -rf build'", "claude", True),
+        ("hc run -- env -S 'sh -c \"unbalanced'", "claude", True),
+        ("hc run -- env -S 'sh -c \"make test\"'", "claude", False), ("rex run -- env --split-string='make test'", "claude", False),
+        ("hc run -- env -C /nonexistent -- cat README.md", "claude", False),
+        ("hc run -- timeout 5 rm -rf build", "claude", True), ("hc run -- nohup sh -c 'git clean -fd'", "claude", True),
+        ("hc exec -- nice -n 5 rm -rf x", "claude", True), ("rex split -- env -i FOO=1 make test", "claude", False),
+        ("hc run -- timeout 60 make test", "claude", False),
+        # protected home directories match everything below them
+        ("hc file write ~/.local/bin/hc", "claude", True), ("hc file write ~/.local/lib/x/y", "claude", True),
+        ("hc file write ~/.config/nono/profiles/p.json", "claude", True), ("rex cp :out/x ~/.local/bin/tool", "claude", True),
+        # hc file: options follow the verb (live `hc file write --on m <path>`); --json may come first
+        ("hc file --on agents-box write .mcp.json", "claude", True), ("hc file --json write .mcp.json", "claude", True),
+        ("hc file --json read /etc/hosts", "claude", False), ("hc file write --cwd %s notes.txt" % repo, "claude", False),
+        # rex: another server is refused wherever -S/--server appears (before the command's `--`)
+        ("rex -Sssh://other run -- ls", "claude", True), ("rex run -S ssh://other -- ls", "claude", True),
+        ("rex run --server=ssh://other -- ls", "claude", True), ("rex run -- ssh -S /tmp/sock box", "claude", False),
+        # rex --env: the names a `NAME=` prefix may set, nothing that steers the program
+        ("rex run --env LD_PRELOAD=/tmp/x.so -- ls", "claude", True), ("rex run --env PATH=/tmp/x -- ls", "claude", True),
+        ("rex run --env NO_COLOR=1 -- ls", "claude", False),
+        # rex -c: relative inner paths resolve against the requested directory (values.yaml is a secret symlink here)
+        ("rex run -c %s -- cat values.yaml" % repo, "claude", True), ("rex run -c /nonexistent -- cat README.md", "claude", False),
+        ("rex run -c%s -- cat values.yaml" % repo, "claude", True),
+        # rex cp: a remote source path is checked with its server prefix removed
+        ("rex cp ':~/.aws/credentials' ./out", "claude", True), ("rex cp 'agents-box:~/.aws/credentials' ./out", "claude", True),
+        ("rex cp :docs/notes.md ./out", "claude", False),
         # secrets
         ("doppler secrets", "claude", True), ("gh auth token", "claude", True),
         ("git add values.yaml", "claude", True), ("git add .env.local", "claude", True),
