@@ -75,7 +75,10 @@ chat to describe which paragraph they meant.
 5. **Show real state, not descriptions of state.** Comparing two options means
    rendering both from identical markup so only the variable differs.
 6. **Self-contained.** Inline CSS and JS, no external fetches, no build step.
-   It must render correctly opened straight off disk.
+   It must render correctly opened straight off disk. If you use UI SDK
+   components, pre-bundle them into the file with `ui-sdk-bundle.mjs`; never
+   load `https://ui-sdk.dev/web@0.js` or any CDN/module import from the
+   delivered page.
 7. **Every section is commentable.** See "Section comments" below. This is not
    optional in either mode.
 
@@ -162,6 +165,17 @@ memory. Both are self-contained: this skill has no dependency on any project.
 
 1px borders, generous whitespace, no shadows, no decoration that is not
 carrying information.
+
+### Art direction when the page must impress
+
+The house palette above stays the brand; do not swap it for a generic AI
+palette. For a showcase, prototype, visual comparison or a page that still
+feels plain despite correct content, read `frontend-design.md` beside this
+file: a two-pass plan (audience/job, layout concept, type roles, spacing
+scale, signature element) plus an anti-default critique, uniform-control
+rules, writing/states guidance and a quality floor. Screenshot-critique the
+result in light, dark and 390px before showing it. Routine internal reports
+skip this and use the house style directly.
 
 ## Required structure
 
@@ -347,6 +361,54 @@ Rules for all four:
 - **No vendor logos.** Lucide has none beyond `github` and `gitlab`, and no
   brand pack is approved. Use the generic shape plus a text label - "Postgres"
   under a database cylinder carries the same information.
+
+### UI SDK components (optional)
+
+For a widget whose keyboard/focus/selection/ARIA behavior would be costly to
+hand-write correctly (combobox, command, menu, dialog, date picker, tree,
+resizable, ...), you may use **UI SDK** (`@ui-sdk/web` Web Components). It is
+headless: you still style every part with the house tokens and rules above.
+
+It is an **optional** tool, not a replacement for the vanilla reference
+implementation. Simple reports, feedback pages and small controls stay vanilla
+and zero-dependency. The full bundle is ~1.6 MB (all components + all 2553
+Lucide icons); the marker attributes let you narrow it to a few hundred KB.
+UI SDK is in beta.
+
+Rules:
+
+- **Web Components adapter only** (`@ui-sdk/web`); no React/Vue/Svelte
+  runtime, no `ui-sdk.dev` CDN script, no external CSS/fonts/icons.
+- Author the normal deliverable HTML and put an empty marker where the
+  bundle goes. A bare marker includes **all 61 exports** (57 components plus
+  utilities), the root `window.UISDK` API and all Lucide icons with
+  `window.uiIcon()`:
+  `<script data-ui-sdk></script>`.
+  Narrow when size matters:
+  `<script data-ui-sdk="combobox,dialog" data-ui-sdk-icons="used"></script>`
+  (`data-ui-sdk-icons` also accepts `none`, `all`, or a name list).
+- Icons are Lucide sprite symbols: static `<svg class="ui-icon"><use
+  href="#lucide-check"></use></svg>` or `uiIcon("sparkles", { size: 18 })`.
+  20px standalone, 18px embedded, stroke 1.75; `{ label }` for an icon-only
+  control.
+- Run the bundled helper once before showing the user:
+  `node ~/.agents/skills/html-deliverable/ui-sdk-bundle.mjs src.html slug-v1.html`.
+  It pins and caches packages in `~/.cache/html-deliverable/ui-sdk`, inlines
+  one classic IIFE script plus the `ui-sdk` CSS layer and Lucide sprite, and
+  leaves one self-contained file that works from `file://` and as a Magpie
+  artifact.
+- Keep all deliverable rules: commentable sections, quotes, export button,
+  both colour modes, 1px accent focus ring, zero radius, no gradients.
+- UI SDK popup/dialog content lives in the browser top layer: do not set
+  `position`, `transform`, or `z-index` on `ui-*-content`; width, border,
+  padding, colour are yours.
+
+Full workflow, styling rules, events and artifact publishing are in
+`ui-sdk.md` beside this file. A working source is
+`ui-sdk-example.src.html` (the restyled workbench: uniform controls, dark
+mode, rich interactions). For visual direction and self-critique, pair it with
+`frontend-design.md`; the generated theme already maps UI SDK tokens to the
+house palette and keeps one focus border.
 
 ## Section comments
 
@@ -562,6 +624,10 @@ Before showing the user:
 - [ ] Both colour modes checked
 - [ ] No external requests; opens correctly from `file://`
 - [ ] Console is clean
+- [ ] If UI SDK is used: bundled inline via `ui-sdk-bundle.mjs` (no CDN),
+      `customElements.get("ui-...")` is defined, typed/keyboard interaction,
+      Escape and focus return work, popups are not positioned by custom CSS,
+      state persists and export still works; see `ui-sdk.md`
 
 Comments and feedback additionally:
 
