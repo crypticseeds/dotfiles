@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-31",
+  "policy": {
+    "default_role": "default",
+    "default_model": "deepseek-1214",
+    "default_effort": "high",
+    "allowed_efforts": ["medium", "high"],
+    "forbidden_efforts": ["low", "xhigh", "max", "auto"],
+    "proprietary_runtime_models": false,
+    "automatic_model_escalation": false,
+    "silent_fallback": false,
+    "explicit_model_binding": true,
+    "explicit_effort_pinning": true,
+    "catalog_policy": "Other user-supplied open-weight catalog entries are data only. No role routes to a model until it is explicitly added to this registry with an approved role and effort.",
+    "deprecated_models": [
+      {
+        "id": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1017",
+        "status": "deprecated-removed-from-active-policy",
+        "replacement": "deepseek-1214"
+      }
+    ]
+  },
+  "models": {
+    "deepseek-1214": {
+      "id": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214",
+      "display_name": "DeepSeek V4.1 Flash 1214",
+      "family": "deepseek",
+      "effort": "high",
+      "read_only": false,
+      "shell": true,
+      "subagents": true,
+      "roles": [
+        "default",
+        "chat",
+        "planning",
+        "design",
+        "routine-decomposition",
+        "standard-implementation",
+        "routine-ci",
+        "investigation",
+        "parent-decider"
+      ],
+      "reviewer_for": []
+    },
+    "glm-5.4": {
+      "id": "magpie/pi/ollama-cloud/glm-5.4",
+      "display_name": "GLM-5.4",
+      "family": "glm",
+      "effort": "medium",
+      "read_only": false,
+      "shell": true,
+      "subagents": true,
+      "roles": [
+        "complex-implementation",
+        "standard-reviewer",
+        "visual-reviewer"
+      ],
+      "reviewer_for": [
+        "deepseek-authored-standard-routine",
+        "inkling-authored-visual-ui"
+      ]
+    },
+    "inkling-2-small": {
+      "id": "magpie/pi/ollama-cloud/inkling-2-small",
+      "display_name": "Inkling 2 Small",
+      "family": "inkling",
+      "effort": "medium",
+      "read_only": false,
+      "shell": true,
+      "subagents": true,
+      "roles": ["visual-ui-implementation"],
+      "trigger": "explicit",
+      "reviewer_for": []
+    },
+    "kimi-k3.1-pro": {
+      "id": "magpie/pi/ollama-cloud/kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro",
+      "family": "kimi",
+      "effort": "medium",
+      "read_only": true,
+      "shell": false,
+      "subagents": false,
+      "returns_advice_only": true,
+      "max_advice_rounds": 1,
+      "max_decomposition_revisions": 1,
+      "roles": [
+        "design-advisor",
+        "complex-decomposition",
+        "complex-reviewer",
+        "repeated-failure-reviewer"
+      ],
+      "triggers_ref": "kimi_triggers",
+      "reviewer_for": [
+        "glm-authored-complex",
+        "repeated-or-conflicting-failures"
+      ]
+    }
+  },
+  "roles": {
+    "default": {"model": "deepseek-1214", "effort": "high"},
+    "chat": {"model": "deepseek-1214", "effort": "high"},
+    "planning": {"model": "deepseek-1214", "effort": "high"},
+    "design": {"model": "deepseek-1214", "effort": "high"},
+    "routine-decomposition": {"model": "deepseek-1214", "effort": "high"},
+    "standard-implementation": {"model": "deepseek-1214", "effort": "high"},
+    "routine-ci": {"model": "deepseek-1214", "effort": "high"},
+    "investigation": {"model": "deepseek-1214", "effort": "high"},
+    "parent-decider": {"model": "deepseek-1214", "effort": "high"},
+    "complex-implementation": {"model": "glm-5.4", "effort": "medium"},
+    "visual-ui-implementation": {
+      "model": "inkling-2-small",
+      "effort": "medium",
+      "invocation": "explicit"
+    },
+    "reviewer": {"model": "glm-5.4", "effort": "medium"},
+    "standard-reviewer": {"model": "glm-5.4", "effort": "medium"},
+    "visual-reviewer": {"model": "glm-5.4", "effort": "medium"},
+    "advisor": {
+      "model": "kimi-k3.1-pro",
+      "effort": "medium",
+      "invocation": "gated",
+      "command": "/kimi-advisor"
+    },
+    "design-advisor": {
+      "model": "kimi-k3.1-pro",
+      "effort": "medium",
+      "invocation": "gated",
+      "command": "/kimi-advisor"
+    },
+    "decompose": {
+      "model": "kimi-k3.1-pro",
+      "effort": "medium",
+      "invocation": "gated",
+      "command": "/kimi-decompose"
+    },
+    "complex-decomposition": {
+      "model": "kimi-k3.1-pro",
+      "effort": "medium",
+      "invocation": "gated",
+      "command": "/kimi-decompose"
+    },
+    "complex-reviewer": {
+      "model": "kimi-k3.1-pro",
+      "effort": "medium",
+      "invocation": "gated"
+    },
+    "repeated-failure-reviewer": {
+      "model": "kimi-k3.1-pro",
+      "effort": "medium",
+      "invocation": "gated"
+    }
+  },
+  "kimi_triggers": [
+    {
+      "id": "new-architecture-schema-api-data-model",
+      "description": "New architecture, schema, API or data model",
+      "modes": ["design-advice"]
+    },
+    {
+      "id": "security-auth-data-sensitivity",
+      "description": "Security, authentication or data sensitivity",
+      "modes": ["design-advice", "review"]
+    },
+    {
+      "id": "cross-cutting-multi-module",
+      "description": "Cross-cutting changes spanning multiple modules",
+      "modes": ["design-advice", "decomposition"]
+    },
+    {
+      "id": "ambiguity-high-rollback-cost",
+      "description": "Ambiguity or high rollback cost",
+      "modes": ["design-advice"]
+    },
+    {
+      "id": "two-failed-cycles",
+      "description": "Two failed implementation, CI or review cycles",
+      "modes": ["review"]
+    },
+    {
+      "id": "four-plus-dependent-tasks",
+      "description": "Four or more dependent tasks",
+      "modes": ["decomposition"]
+    },
+    {
+      "id": "migrations-ordering-parallelism",
+      "description": "Migrations, ordering or parallelism concerns",
+      "modes": ["decomposition"]
+    },
+    {
+      "id": "explicit-user-request",
+      "description": "Explicit user request",
+      "modes": ["design-advice", "decomposition", "review"]
+    }
+  ],
+  "review_matrix": [
+    {
+      "authored_model": "deepseek-1214",
+      "task_class": "standard-routine",
+      "reviewer": "glm-5.4",
+      "reviewer_effort": "medium"
+    },
+    {
+      "authored_model": "glm-5.4",
+      "task_class": "complex",
+      "reviewer": "kimi-k3.1-pro",
+      "reviewer_effort": "medium"
+    },
+    {
+      "authored_model": "inkling-2-small",
+      "task_class": "visual-ui",
+      "reviewer": "glm-5.4",
+      "reviewer_effort": "medium"
+    }
+  ],
+  "review_escalation": [
+    {
+      "id": "repeated-or-conflicting-failures",
+      "description": "Two failed implementation, CI or review cycles",
+      "reviewer": "kimi-k3.1-pro",
+      "reviewer_effort": "medium"
+    },
+    {
+      "id": "explicit-user-review-request",
+      "description": "Explicit user request for Kimi review",
+      "reviewer": "kimi-k3.1-pro",
+      "reviewer_effort": "medium"
+    }
+  ],
+  "gates": {
+    "manual": {
+      "deterministic": true,
+      "commands": ["/kimi-advisor", "/kimi-decompose"]
+    },
+    "automatic": {
+      "initiator": "deepseek-parent",
+      "best_effort": true,
+      "must_label": true,
+      "must_record": true
+    },
+    "record": {
+      "location": "session-scratchpad",
+      "scope": "session",
+      "format": "json",
+      "raw_prompts": false,
+      "secrets": false,
+      "schema_ref": "agents/.agents/model-routing/advisor-contract.md#gate-record"
+    }
+  },
+  "contract_ref": "agents/.agents/model-routing/advisor-contract.md",
+  "docs_ref": "docs/model-routing.md"
+}
