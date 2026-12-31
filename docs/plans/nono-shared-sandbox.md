@@ -18,6 +18,20 @@ policy: both become hand-edited config files that are easy to adapt per agent, h
   secret store must be covered.
 - The Claude status line must work under `agent-launch` (grant reads to it).
 
+## Current implementation (2026-12-31, T6/T7A)
+
+`zsh/.config/nono/profiles/pi-agent-host.json` is version 0.4.0. It extends `agent-base` and now grants direct Herdr Core and Rex access, with the broker layer removed:
+
+- `filesystem.unix_socket`: `$XDG_RUNTIME_DIR/rex/server.sock` and `/run/docker.sock` (Docker retained; the old broker socket `$XDG_RUNTIME_DIR/agent-broker.sock` is removed).
+- `filesystem.unix_socket_subtree`: `$XDG_CONFIG_HOME/herdr/sessions` and `$XDG_RUNTIME_DIR/herdr-core` (the Core socket subtree).
+- `filesystem.read`: `$XDG_STATE_HOME/herdr-core/default/files` (plus the existing tool/config reads).
+- `filesystem.allow` adds the writable advisor gate directories `~/.local/state/advisor-gates` (Claude hooks), `~/.local/state/opencode/advisor-gates` (OpenCode `/kimi-*` preflight) and `~/.cache/omp/kimi-advisor` (omp `/kimi-*` extension), alongside the existing caches. They hold gate records and result files only (IDs, states, hashes), never raw prompts or secrets.
+- `linux.af_unix_mediation: pathname`, `workdir.access: readwrite`, `environment.set_vars` (`GH_CONFIG_DIR`, `AGENT_SANDBOX=nono`), GitHub credential capture and `security.capability_elevation: false` are unchanged.
+
+**Direct `hc`/Rex guard and policy (T6):** `templates/agent-guard/agent_guard.py` and `policy.json` have no broker or `hc_broker` branch. Agents use direct `hc` and verified `rex` commands; `hc *` and `rex *` are Claude `excludedCommands` and OpenCode/omp bash allows. The guard checks `hc run`/`exec`/`file`/`put` and denies `hc connect|server|update|machine`; Rex is an allow-list (reads/capture/wait/send/run/split/window new/block verbs/checked `cp`) with checks on what `rex run|split|window new` starts and a stricter environment/`--server` refusal. `agent-delegate` remains the standalone agents-pi admission queue, installed root-owned at `/usr/local/bin/agent-delegate` and calling `hc` directly; `agent-delegate.service` only samples Pi load. The guard remains an accident-level guard, not a security boundary, because anything running outside the sandbox can read stores if it deliberately writes code to do so.
+
+**Legacy broker cleanup is owner-only:** T6 removed the broker files from the dotfiles but removes nothing on agents-pi. Stage 1 of `docs/runbooks/cross-agent-routing.md` installs/verifies the direct policy and retains legacy broker artifacts untouched for rollback; stage 2 inspects `/etc/agent-broker`, `/usr/local/lib/agent-broker`, `/usr/local/bin/agent-hc`, the old `/usr/local/bin/agent-delegate` alias and `agent-broker.service`, then stops/disables the service and removes exact files non-recursively (explicit commands, no `rm -rf`). Agents never run sudo, restow, service changes or deletions.
+
 ## Who enforces what
 
 | Concern | Owner | Notes |
@@ -25,7 +39,7 @@ policy: both become hand-edited config files that are easy to adapt per agent, h
 | Secret files unreadable by any process | nono deny groups + custom denies | portable base profile |
 | Writes only in the workspace, caches, granted dirs | nono | |
 | Secret env vars | `agent-env` + nono `deny_vars` | already in place |
-| Unix sockets (herdr-core, docker) | nono host overlay | per host |
+| Unix sockets (herdr-core subtree, rex server socket, docker) | nono host overlay | per host; broker socket removed (current status below) |
 | Protected files inside the writable workspace (`.git/hooks`, `.git/config`, `.claude/`, existing `.env*`) | outer bwrap in `agent-launch` | Landlock cannot deny inside a grant (nono #2296) |
 | Command meaning (force push, `rm -Rf`, `docker run -v ~`, `git -c core.sshCommand`, `hc run` args) | guard script, all harnesses | nono has no child-process command enforcement |
 | Network egress allowlist | nono proxy, later | deferred |
@@ -38,8 +52,9 @@ The guard covers accidental shell reads of it.
     zsh/.config/nono/profiles/
       agent-base.json        portable: every nono deny group, custom secret denies, deny_vars,
                              common cache writes. No host paths, no sockets.
-      pi-agent-host.json     extends agent-base: herdr-core socket and files, docker socket,
-                             Pi-specific grants. One small file per host/OS.
+      pi-agent-host.json     extends agent-base: herdr-core socket subtree and files, rex server
+                             socket, docker socket, advisor gate dirs, Pi-specific grants.
+                             One small file per host/OS.
     templates/agent-guard/   (phase 2)
       agent_guard.py         standalone guard, stdin JSON -> decision; reads policy.json
       policy.json            editable lists (secret globs, repo roots, docker rules, ...)
@@ -77,7 +92,7 @@ it), the README/docs section that describes them. Nothing else.
   `~/.cache/pre-commit`, `~/.coderabbit/reviews`, `~/.coderabbit/logs`, `~/.cache/agent-usage`
   (status line snapshot).
 - `pi-agent-host.json`: `extends: agent-base`; keeps workdir readwrite, `af_unix_mediation`,
-  herdr-core socket and files read, `/run/docker.sock`, `capability_elevation: false`.
+  current grants are listed under "Current implementation (2026-12-31)" below, `capability_elevation: false`.
 
 Acceptance:
 - `nono profile validate` passes for both files; `nono profile show pi-agent-host` lists every
@@ -128,8 +143,9 @@ script; a new `agent_guard.py --selftest` runs the same samples without `generat
 
 ### T4 - opencode plugin and omp extension (Sonnet, after T3)
 
-- opencode: plugin in `opencode/.config/opencode/plugins/` using `tool.execute.before` on the bash
-  tool, calling the installed guard and throwing on deny with the reason.
+- opencode: V2 plugin in `opencode/.config/opencode/plugins/` using `ctx.tool.hook("execute.before")`
+  on the bash/shell tool, calling the installed guard and throwing on deny with the reason. (The old V1
+  `tool.execute.before` hook name does not exist in opencode 2.6.7.)
 - omp: extension using its tool-call hook (verify the API on the installed omp version first).
 - Acceptance: a denied command (`git push --force origin x`, `docker run -v ~:/h alpine`) is refused
   in a live opencode and omp session with the guard's reason; `git status` runs.
@@ -142,14 +158,16 @@ Implemented, uncommitted. Deviations from the task text above, and what remains:
   (`$AGENT_GUARD_POLICY`, else `/etc/agent-guard/policy.json`, else next to the script; fail closed).
   Input: Claude payload or neutral `{command, cwd, harness}`; `--neutral` output (exit 2 + reason = deny).
   `explain_sandboxed_chains` gates the Claude-sandbox explanations (chains, herdr), and only the `claude`
-  harness uses it. `hc run [flags] -- <cmd>` is checked with the existing per-command checks (also `sh -c`
-  bodies and `--cwd`). `--selftest` added. `generate.py` calls the installed path, writes the policy only with
-  `--write-guard-policy`, and `--check` runs the repo script against a temp policy.
+  harness uses it. The current T6 guard (see "Current implementation" above) checks direct `hc run`/`exec`/`file`/`put`
+  and checked `rex run|split|window new|cp`, with `hc connect|server|update|machine` denied and a Rex allow-list;
+  the broker and `hc_broker` branch are gone. `--selftest` added. `generate.py` calls the installed path, writes the
+  policy only with `--write-guard-policy`, and `--check` runs the repo script against a temp policy.
 - `coderabbit_credits_until` is now `""` (promo expired); `CODERABBIT_CREDITS_UNTIL` in `generate.py` too.
-- opencode: `opencode/.config/opencode/plugins/agent-guard.ts` (stowed). omp: its `tool_call` extension event
-  blocks with `{block, reason}`; the extension lives in `templates/agent-guard/adapters/omp-agent-guard.ts`
-  because omp has no stow package (`~/.omp` holds auth and state); `regen-agent-host.sh` copies it to
-  `~/.omp/agent/extensions/agent-guard.ts`.
+- opencode: `opencode/.config/opencode/plugins/agent-guard.ts` (stowed; the T4 `mux-route.ts` plugin is also
+  stowed there for host routing). omp: its `tool_call` extension event blocks with `{block, reason}`; the
+  extension lives in `templates/agent-guard/adapters/omp-agent-guard.ts` because omp has no stow package
+  (`~/.omp` holds auth and state); `regen-agent-host.sh` copies `agent-guard.ts` and `mux-route.ts` to
+  `~/.omp/agent/extensions/`. The T3 `/kimi-*` extension lives in `omp/.omp/agent/extensions/kimi-advisor.ts`.
 - `regen-agent-host.sh` installs the guard and policy (sudo, owner runs it), before the managed settings.
 - Remaining: live owner tests in real opencode and omp sessions (acceptance above); `make restow` for the
   new opencode plugin (install the guard first: the plugin fails closed while it is missing); omp's

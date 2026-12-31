@@ -1,145 +1,65 @@
 # Multiplexer routing: guaranteed for every agent
 
-Written 2026-11-25. Problem: agents miss the rule "in Herdr, delegated agents and long or
-background jobs run as visible multiplexer children", so the owner repeats it in every session.
-Cause: the rule is conditional and buried (global AGENTS.md "Model tiering and delegation",
-"before driving panes, run agent-mux"), and the `herdr-app` / `delegate-visibly` skills only load
-when their description matches. After a resume or compaction the skill text is gone. Meanwhile each
-harness offers its own background and subagent features, and nothing stops their use.
+Status: implemented design (T4 routing core/adapters, T5B advisor gates, T6 generated hooks/configs/guard/direct-hc policy, 2026-12-31). The original 2026-11-25 design and build notes are kept below under **Superseded history** and no longer describe the active implementation.
 
-Goal: no repetition, for Claude, opencode, omp and (as far as its hooks allow) Codex, in fresh,
-resumed and compacted sessions.
+Problem: agents missed the rule "in Herdr, delegated agents and long or background jobs run as visible multiplexer children", so the owner repeated it in every session. Cause: the rule was conditional and buried (global AGENTS.md, and the `herdr-app` / `delegate-visibly` skills only load when their description matches). After a resume or compaction the skill text is gone. Meanwhile each harness offers its own background and subagent features, and nothing stopped their use.
 
-## Owner decisions (2026-11-25)
+Goal: no repetition, for Claude, opencode, omp and (as far as its hooks allow) Codex, in fresh, resumed and compacted sessions. Direct `hc` on Herdr Core and visible `rex` commands on Rex replace the removed broker layer; the standalone `agent-delegate` on agents-pi is only the Pi resource-admission queue and calls `hc` directly.
 
-- Scope: every delegated agent (including general-purpose, Explore and review subagents) and every
-  long or background job (tests, builds, servers, watchers, local CI). Quick commands (ls, cat,
-  git status) stay normal tool calls.
-- Enforcement: block the harness's own background and subagent features and redirect with the
-  exact command to run instead, plus inject the rules at session start, resume and compaction.
-- Hosts: Herdr Core (`hc`, agent-mux prints `herdr-app`) and the legacy Herdr TUI (`herdr`,
-  agent-mux prints `herdr`, which has worktrees). Outside both (`none`), nothing changes.
-- Later: `rex` as a third host. Design the host detection and rule text so a host is one table
-  entry, not a rewrite.
+## Current design
 
-## Design
+### Host detection and evidence (`herdr/.local/bin/agent-mux`, `agent-route`)
 
-One host-aware component, three layers, the same for every harness.
+- `agent-mux [--json]` returns one plain word: `none`, `herdr-app`, `herdr`, `rex`, `ambiguous` or `unverified`. `--json` adds `host`, `evidence` (`none`, `verified`, `heuristic`, `ambiguous`, `unverified`), `session` and `candidates`. `agent-mux --rules [host]` prints the short rule block for the host (nothing for `none`).
+- Validation is per indicator with no intermediary wrapper or broker branch:
+  - Herdr Core: `HC_TERMINAL_ID` must name a live terminal (`hc get "$HC_TERMINAL_ID" --json`) whose PID is an ancestor of this process; nearest ancestry distance wins. `hc whoami --pid` is used only if `hc whoami --help` advertises `--pid` (hc 0.1.23 does not), with no version dependency.
+  - Herdr TUI: `HERDR_ENV=1` with `HERDR_PANE_ID` must name a live pane from `herdr pane process-info` whose shell PID is an ancestor of this process.
+  - Rex: `REX_BLOCK` must be a full `block:<uuid>`, `rex block inspect "$REX_BLOCK" --json` must report that exact `block_id`, and `rex whoami --json` must locate the caller in that block. Rex exposes no PID, so a validated live Rex candidate is `live`/heuristic, never ancestry-verified.
+- Decision order: nearest verified ancestry-verified Herdr Core/TUI candidate wins (`verified`); otherwise exactly one validated live candidate is that host with `heuristic` evidence; several disagreeing live candidates give `ambiguous`; indicators that are set but none validates give `unverified`; no indicators give `none`. Each set indicator is recorded as a stale candidate before a CLI call, so a failed, hung or missing CLI still reports `unverified`, never `none`.
+- **Shared-server heuristic limitation:** an OpenCode shared background service runs outside every terminal, so its environment may contain host variables from its launcher or none. One validated live host candidate is a compatibility heuristic, not strict proof that the session belongs to that host; two live candidates read `ambiguous` and require repair. A shared service started outside any host sees `none`. `agent-route state [--json]` caches the answer per terminal, harness session and socket inode (host for 1 hour, unsettled for 5 minutes); a failed detection is not cached as `none`.
+- `agent-route` (python3, fail-open for ordinary work, fail-closed for hosted delegation) provides `session-start`, `rules`, `state` and `check [--neutral]`. It never denies a command that is only a child operation of the session's own multiplexer (`VISIBLE` table), and never one that merely starts with `hc`, `herdr` or `rex`.
 
-1. **`agent-mux` stays the single source of host truth.** Add `agent-mux --rules` (or a sibling
-   script `agent-mux-rules`) that prints the short rule block for the detected host, or nothing for
-   `none`. Rule text lives in one place per host (a small table/heredoc per host: herdr-app, herdr,
-   later rex). Keep the block under ~15 lines: what goes through the multiplexer, the exact command
-   shapes (`hc run --bg --name <slug> --cwd <dir> -- <cmd>` / `herdr agent start ...` per the
-   delegate-visibly skill), and which skill to load for details.
-2. **Inject at session start, resume and compaction.**
-   - Claude: `SessionStart` hook (matchers startup, resume, clear, compact) that runs
-     `agent-mux --rules` and returns it as additional context. Install it where every session reads
-     it on the agent host: the managed settings generated by
-     templates/agent-permissions/generate.py (agent-host), plus the user/standard bundles if cheap.
-   - opencode: extend opencode/.config/opencode/plugins/ with a plugin that injects the rule text
-     into the system prompt (verify the plugin API on the installed version).
-   - omp: extend the existing templates/agent-guard/adapters extension (or a sibling) with a
-     session-start/system-prompt injection (verify the omp 19.1 extension events).
-   - Codex: use a pre-tool or session hook if the installed Codex supports one; otherwise the text
-     layer only, documented as the gap.
-3. **Block and redirect** (only when the host is herdr-app or herdr):
-   - Claude: PreToolUse deny for `Bash` with `run_in_background: true`, the `Agent`/`Task` tool,
-     and `Workflow`, with a reason naming the exact hc/herdr command. Put this in the shared guard
-     (templates/agent-guard/agent_guard.py) as a host-aware check so every adapter gets it, or in a
-     small dedicated hook if the guard's Bash-only input does not fit; justify the choice.
-   - opencode: block the `task` (subagent) tool and any bash background option in the plugin.
-   - omp: block its task/subagent tool and background bash in the extension.
-   - Commands already going through `hc run` / `herdr agent start|pane run` are never blocked.
-   - Host detection must be cheap and cached per session (agent-mux calls hc/herdr); a failure to
-     detect means `none` (fail open for routing: this is a workflow rule, not a security boundary).
-4. **Text layer.** Replace the buried AGENTS.md passage with a short unconditional block near the
-   top of agents/.agents/AGENTS.md: "In Herdr Core or the Herdr TUI, run delegated agents and
-   long/background jobs as multiplexer children; your harness enforces this and tells you the
-   command." Fix the herdr-app and delegate-visibly skill descriptions so they trigger on
-   "subagent", "background", "test suite", "server", not only on agent-mux output.
-5. **Sandbox grants.** agent-launch sessions must be able to run agent-mux and drive the host:
-   the herdr-core socket is granted; add the legacy herdr server socket to pi-agent-host.json
-   (find its path from the herdr CLI/config) so herdr detection and pane control work under nono.
+### Block, redirect and repair (`agent-route`)
 
-## Acceptance
+- Confirmed hosts (`herdr-app`, `herdr`, `rex` with `verified` or `heuristic` evidence) deny native delegation tools (`Agent`/`Task`/`Workflow` in Claude/Codex, `task`/`subagent`/`agent` in OpenCode/omp, `spawn_agent` in Codex) and background shell calls (`run_in_background`, `background`, `async`) with the exact visible command for that host:
+  - Herdr Core: `hc run --bg --name <slug> --cwd <dir> agent-launch --subagent <harness> -- <native args with an explicit model/effort>`, then `hc wait <child>` and `hc read --lines 80 <child>`; jobs `hc run --bg --name <job> --cwd <dir> -- <command>`. On agents-pi the agent redirect keeps the `hc` command and appends the standalone `agent-delegate` admission-queue guidance (`pi-box-delegation`); jobs stay `hc`.
+  - Herdr TUI: `herdr agent start <name> --kind <claude|opencode|omp> --pane <pane> -- <native args>`, then `herdr agent prompt <name> '<task>'`; `delegate-visibly` placement and worktree rules.
+  - Rex: `rex run -c <dir> --label <slug> --focus=false --json -- agent-launch --subagent <harness> -- <native args with an explicit model/effort>`; keep `.block_ids[0]`/`.window_id`; finite jobs `rex run -c <dir> --label <job> --keep-open --json -- <command>`; `rex capture -b <block> --trim`, `rex wait <block> --for 30s --json`. No `--wait` for an interactive worker, no implicit focused block, no invented `rex agent` command.
+- `ambiguous` and `unverified` deny native delegation, background commands and whole-suite/review runs with a repair diagnostic (`agent-mux --json`, start from the correct terminal or unset the stale variable) instead of guessing; quick foreground commands and targeted checks stay normal.
+- `none` changes nothing beyond the stack rule. A plain `gh pr create` (or GitHub MCP `create_pull_request`) is refused on every host in favour of GitHub's native stacks (`gh stack init|add|submit|sync|merge`; exit 9 means stacks are not enabled: stop and tell the user).
+- Under Herdr Core and Rex, `agent-route` also refuses `cd` into or editing files in another worktree (`<repo>/.worktrees/<name>`, `<repo>/.claude/worktrees/<name>`, `~/.herdr/worktrees/<repo>/<name>`); `git -C <worktree>` stays allowed for inspecting and committing. One writer per checkout.
+- Errors: an unreadable payload allows. A missing `agent-mux`, timeout or unwritable cache reports `unverified` and allows ordinary work, but for a native delegation or background command in a session with host variables set (`HC_TERMINAL_ID`, `REX_BLOCK`, `HERDR_ENV=1`) the check denies with the repair message and never reports `none`. `agent-route check` and generated Claude hooks fail closed for that hosted case.
 
-- `agent-mux --rules` prints the herdr-app block in an hc terminal, the herdr block in a herdr pane,
-  nothing elsewhere (test with faked inputs where a live host is unavailable).
-- Claude: in herdr-app, a Bash call with run_in_background and an Agent tool call are denied with the
-  hc command in the reason; outside Herdr both are allowed. SessionStart output appears on startup and
-  resume (hook unit test with sample payloads).
-- opencode and omp: the task/subagent tool is refused in herdr-app with the redirect message; the rule
-  block is injected (unit test the plugin/extension functions; live check commands listed for the owner).
-- Codex: documented capability and what was done.
-- generate.py --check and the guard selftest stay at 0 failures.
-- Live owner checks listed: fresh session, resumed session, compacted session in hc, in a herdr pane,
-  and outside Herdr, for Claude, opencode and omp.
+### Harness adapters
 
-## Status (2026-11-25): built, uncommitted, not installed
+- **Claude Code and Codex:** `agent-route session-start` injects the host rules as `additionalContext` on `SessionStart` (`startup|resume|clear|compact`); `agent-route check` runs on delegation/bash tools. T6's `generate.py` wires these into every generated Claude bundle (standard and strict, macOS and Linux), the agent-host managed settings and the nono managed settings, through one Python wrapper that runs the real script with the payload on stdin and prints its output only on exit 0. A missing or failing `agent-route` leaves the session rules out and denies a native delegation or background Bash call with the repair text when `HC_TERMINAL_ID`, `REX_BLOCK` or `HERDR_ENV=1` is set; otherwise nothing changes. `templates/codex-hooks/hooks.json` carries the Codex `SessionStart` and `PreToolUse` (`spawn_agent` and shell/edit tools) entries.
+- **OpenCode (V2 plugin API, verified with 2.6.7):** `opencode/.config/opencode/plugins/mux-route.ts` uses `Plugin.define`, `ctx.session.hook("context")` to append `agent-route rules` to the system prompt of every model request, and `ctx.tool.hook("execute.before")` to send `subagent`/`agent`/`task`, shell, edit-capable (`edit`, `write`, `patch`) and `create_pull_request` calls through `agent-route check --neutral`. It gets host state from `agent-route state` per session (sends `AGENT_ROUTE_SESSION_ID`, caches five minutes separately per session) and resolves cwd from `workdir`/`cwd`/session directory. With host variables set or a host seen earlier in the session, a failed state/check denies a native subagent or background call with the repair message; only a session with no host indicators fails open. It throws the routing error to block. `opencode/.config/opencode/plugins/agent-guard.ts` runs the installed guard on `bash`/`shell` calls and fails closed if the guard is missing. OpenCode `/kimi-advisor` and `/kimi-decompose` run `scripts/kimi-gate-preflight.py` before creating the command child session (see Kimi gates below).
+- **omp:** `templates/agent-guard/adapters/omp-mux-route.ts` injects `agent-route rules` in `before_agent_start` and runs `agent-route check --neutral` on `task`, bash, edit, write and `create_pull_request`; it runs asynchronously (`execFile`, no `spawnSync`) and fails closed for hosted native task/async bash when checks fail. `templates/agent-guard/adapters/omp-agent-guard.ts` is the async guard adapter; both are installed by `regen-agent-host.sh` to `~/.omp/agent/extensions/{mux-route,agent-guard}.ts`. T3's `~/.omp/agent/extensions/kimi-advisor.ts` registers `/kimi-advisor` and `/kimi-decompose` with host-aware visible launch/gate handling and `before_subagent_spawn` blocking hidden Kimi spawns on non-standalone hosts.
+- **Guard and permissions (T6):** `templates/agent-guard/agent_guard.py` and `policy.json` removed the broker and check direct `hc`/`rex` commands: `hc run`/`exec`/`file`/`put` inner commands and destinations, denied `hc connect|server|update|machine`; Rex allow-list plus `rex run|split|window new` inner checks and checked `rex cp`; `hc *`/`rex *` are Claude `excludedCommands` and OpenCode/omp bash allows; `agent-delegate *` remains excluded/allowed. The generated Claude settings include the route and T5B advisor hooks; the guard stays the last `PreToolUse` hook. `regen-agent-host.sh` has `--no-sync` and `DIR` dry-run modes (no pull/sudo/write outside DIR) and installs `agent-delegate` root-owned to `/usr/local/bin/agent-delegate`; no broker is installed.
+- **Standalone `agent-delegate`:** only the agents-pi resource-admission queue (`templates/agent-permissions/bin/agent-delegate`, installed root-owned at `/usr/local/bin/agent-delegate`, calling `hc` directly). It samples Pi load, queues a worker under its parent terminal, starts the visible `hc` child on the Pi or, with owner approval, on agents-box, and retries/ends with the parent. `agent-delegate.service` samples Pi load. There is no broker layer or legacy client/daemon; the historical removal is recorded in `docs/specs/agent-broker.md` and the owner cleanup stages in `docs/runbooks/cross-agent-routing.md`.
 
-Built on branch chore/sandbox-deny-list; the live checks below still need the owner.
+### Kimi advisor gates (T5B helper, T5A/T3/T2 adapters, T6 hooks)
 
-What exists:
+- Shared helper: `agents/.agents/skills/kimi-advisor/scripts/advisor_gate.py` (live `~/.agents/skills/kimi-advisor/scripts/advisor_gate.py`), schema `agents/.agents/model-routing/advisor-contract.md#gate-record`. Commands `create|show|list|claim|reconcile|complete|fail|waive|status|hook`; one locked JSON record per gate, atomic replace, mode 0600/0700; identifiers and metadata only, never raw prompts, diffs, file bodies or secrets. `claim` atomically moves `required -> launched` (duplicate children refused), `reconcile` records an externally found child without launching, `complete` requires a readable result and sha256, `waive` records an explicit waiver. A repeated request returns the existing record/child; stale launches reconcile before retry.
+- Claude (T5A skills/subagent + T6 generated hooks in `~/.local/state/advisor-gates`): `SessionStart` adds a one-line policy pointer next to `agent-route` rules; `UserPromptExpansion` blocks typed `/kimi-advisor`/`/kimi-decompose` on every host except `none`, creating a `required` manual gate and printing the exact visible launcher/claim/complete commands (on `ambiguous`/`unverified`, host repair text); `PreToolUse` (`Skill|Agent|Task`) blocks hidden Kimi forks under managed and unsettled hosts and allows `none` only for the pinned Kimi model/medium effort; `PreModelSwitch` allows only registry model IDs and non-forbidden effort, `PostModelSwitch` audits; `PostToolUse` reconciles a reported child; `PreSkillShellCommand` audits; `Stop` blocks a pending declared gate up to 3 times (`stop_hook_active` and the cap allow; explicit `waive` clears it). A missing or failing helper no-ops audit-only events, while gate-critical events refuse with schema-valid deny/block and repair text; no hook launches a worker. The guard hook remains last in `PreToolUse`.
+- OpenCode: `/kimi-advisor`/`/kimi-decompose` commands bind read-only `kimi-advisor` to `magpie/pi/ollama-cloud/kimi-k3.1-pro#medium`; `kimi-gate-preflight.py` runs before child session creation: on `none` it creates a required gate through the helper in `~/.local/state/opencode/advisor-gates` and allows the pinned native child; on managed verified/heuristic hosts it aborts with the exact visible route and claim command (no hidden child); on `ambiguous`/`unverified` it aborts with repair text. Missing helper fails visibly.
+- omp: `kimi-advisor.ts` registers `/kimi-advisor`/`/kimi-decompose`; host-aware via `agent-mux --json`: `none` runs the pinned headless read-only command (`omp -p --no-session --no-tools --tools read,grep,glob --model ...kimi-k3.1-pro:medium --thinking medium`) and completes the gate; managed verified/heuristic launches the same pinned command as a visible `hc`/`rex` job, claims the returned child/block, reconciles a labeled existing child before retry and completes when the result file exists; `ambiguous`/`unverified` or missing helper/host CLI refuses with no native fallback. Gate dir `~/.cache/omp/kimi-advisor` or `ADVISOR_GATE_DIR`.
+- All Kimi paths: read-only, no shell/subagents, at most one advice round or one decomposition revision per request, advice only; parent DeepSeek investigates, verifies and decides; owner confirms product ambiguity; no automatic escalation or silent fallback. Automatic DeepSeek-triggered consultation is best-effort, labeled `automatic` and recorded (session scratchpad/gate helper).
 
-- `herdr/.local/bin/agent-mux`: `--rules [host]` prints the host's rule block (6 lines; nothing for `none`). Plain
-  `agent-mux` is unchanged. One `rules_<host>` function per host plus one `detect` branch: rex is one of each.
-- `herdr/.local/bin/agent-route` (python3, one shared script, not part of `agent_guard.py`): `session-start`
-  (additionalContext JSON for Claude and Codex), `rules` (plain text for plugins), `check [--neutral]` (the routing
-  check for every harness). The redirect messages are the `HOSTS` table in it (rex = one entry). Why separate from the
-  guard: the guard is root-owned, agent-host only, takes a command string, and fails closed; routing must work on
-  every machine, takes tool names and flags, and must fail open. Mixing them would give one script two opposite
-  failure modes. The guard is untouched (selftest 88 samples, 0 failures).
-- Host detection: no `HC_TERMINAL_ID` and no `HERDR_ENV=1` means `none` without any call. Otherwise `agent-mux` runs
-  once and the answer is cached per terminal (`$XDG_RUNTIME_DIR/agent-route-<uid>/`): a found host for 1 h, `none`
-  for 5 min. Any failure (no agent-mux, no hc, bad payload, unwritable cache) is allow, exit 0.
-- Blocked in herdr-app and herdr: Claude `Bash` with `run_in_background`, `Agent`, `Task`, `Workflow`; opencode `task`
-  and bash `background: true`; omp `task` and bash `async: true`; Codex `spawn_agent` (name seen in the binary, unverified
-  as a hook tool name). A Bash command whose first word (after VAR=value) is `hc` or `herdr` is never blocked, so
-  `herdr agent wait` in a background Bash call (delegate-visibly) still works.
-- Claude: generate.py adds a `SessionStart` hook (matcher `startup|resume|clear|compact`) and a `PreToolUse` hook
-  (matcher `Bash|Agent|Task|Workflow`) to every bundle and the agent-host managed settings (identical hooks from several
-  layers are de-duplicated by Claude Code). Both run `$HOME/.local/bin/agent-route` and exit 0 if it is missing.
-  `generate.py --check` has new checks that run the generated hook commands against faked hosts.
-- opencode: `opencode/.config/opencode/plugins/mux-route.ts` (`experimental.chat.system.transform` injects the rules
-  on every request; `tool.execute.before` throws the redirect). NOTE: that plugins dir is in this repo's
-  `.git/info/exclude`, so git does not show the file.
-- omp: `templates/agent-guard/adapters/omp-mux-route.ts` (`before_agent_start` appends to the system prompt,
-  `tool_call` returns `{block: true, reason}`); `regen-agent-host.sh` installs it as `~/.omp/agent/extensions/mux-route.ts`.
-- Text: AGENTS.md has a short unconditional "Multiplexer routing (Herdr)" block at the top; the old section only points to
-  it. herdr-app and delegate-visibly descriptions now trigger on subagent, background, test suite, server, delegation.
-  delegate-visibly's "read-only review runs as a hidden subagent" row was changed: inside Herdr the harness now refuses
-  hidden subagents, so read-only workers also get a pane (owner decision: every delegated agent).
-- nono: `pi-agent-host.json` gets `unix_socket_subtree: $XDG_CONFIG_HOME/herdr/sessions` (named herdr sessions keep
-  `herdr.sock` at `~/.config/herdr/sessions/<name>/herdr.sock`; `herdr status` shows the default session's socket as
-  `~/.config/herdr/herdr.sock`).
+### Sandbox grants (T6, `docs/plans/nono-shared-sandbox.md`)
 
-Verified API facts (installed versions): Claude Code 2.1.332 SessionStart `source` is startup|resume|clear|compact|fork
-and `hookSpecificOutput.additionalContext` is accepted; Task is an alias of the Agent tool; tools are `Agent`,
-`Workflow`, `Bash` (`run_in_background`). opencode plugin 1.18.5: `experimental.chat.system.transform`,
-`tool.execute.before` (throw to block), subagent tool `task`, bash arg `background`. omp (types in
-pi-coding-agent 18.14.0 on disk; the `omp` binary is a separate build, so 19.1 was not inspected):
-`before_agent_start` result `systemPrompt: string[]`, `tool_call` result `{block, reason}`, tool `task`, bash input
-`async`. Codex 0.171.0: `hooks` feature is stable and on; `~/.codex/hooks.json` uses the Claude layout; events include
-SessionStart (additionalContext), PreToolUse, PermissionRequest, PreCompact, PostCompact, SubagentStart.
+`pi-agent-host.json` grants `$XDG_RUNTIME_DIR/herdr-core` as a socket subtree and `$XDG_RUNTIME_DIR/rex/server.sock` as a socket, keeps `/run/docker.sock`, removes the broker socket, keeps herdr-core files read, and allows writable advisor gate directories (`~/.local/state/advisor-gates`, `~/.local/state/opencode/advisor-gates`, `~/.cache/omp/kimi-advisor`) for gate records/results only. Legacy broker files on agents-pi are removed only by the owner in stage 2 of `docs/runbooks/cross-agent-routing.md`.
 
-Remaining gaps:
+## Verification and remaining live owner checks
 
-- Codex: hooks are ready but not live (the sandbox cannot write `~/.codex`). Verified against Codex's hooks docs and the
-  0.171 binary strings: payload fields are session_id, turn_id, transcript_path, cwd, hook_event_name, model,
-  permission_mode, tool_name, tool_input, tool_use_id; shell and exec_command both report tool_name `Bash` (tool_input.command,
-  no background flag); subagents report `spawn_agent` (`Agent` is only a matcher alias); deny uses the same
-  `hookSpecificOutput.permissionDecision: deny` JSON as Claude; SessionStart accepts `hookSpecificOutput.additionalContext`.
-  `agent-route` already handled this shape; Codex cases were added to the tests and pass. `templates/codex-hooks/hooks.json`
-  is the live file plus a SessionStart entry and a PreToolUse entry with matcher `^spawn_agent$` (Bash is not matched: Codex
-  has no background flag, so nothing could be routed and every shell call would pay a python start). Install:
-  `cp ~/dotfiles/templates/codex-hooks/hooks.json ~/.codex/hooks.json`, then confirm live that a Codex `spawn_agent` is
-  denied inside Herdr. Codex long-running shell jobs are not covered (text rules only).
-- A shared opencode server started outside Herdr (systemd) sees no Herdr in its own environment, so it injects and
-  blocks nothing; a `--standalone` server started by agent-launch inside the terminal does.
-- omp's `agent()` call inside the eval tool, and omp's automatic background of a long foreground bash, are not covered.
-- Claude workers started by `hc run` are themselves under herdr-app, so they cannot use the Agent tool either (matches
-  "workers do not delegate further without authorization").
-- The herdr socket grant is the sessions subtree only; the default session socket does not exist while that server is
-  down, and nono needs exact existing paths for a single socket. TypeScript type-checking of the two TS files was not
-  run (only an old tsc is installed); they bundle with bun and run against stubs.
+Implemented checks (T4/T5B/T6): `python3 herdr/.local/bin/test_agent_route.py` (43 tests, including plugin checks), `bun run tests/routing/test_opencode_mux_route.ts`, `agent_guard.py --selftest` (192 samples, 0 failures), `generate.py --check` (1806 checks, 0 failures), `regen-agent-host.sh` dry run twice with identical bytes, shell/Python/JSON/YAML/TS bundle checks. Live owner checks still required on agents-pi: direct `hc` and Rex visible workers, OpenCode/omp/Claude `/kimi-*` gates, Pi `agent-delegate` queue, no hidden forks, host evidence states, and stage 2 broker cleanup. See `docs/runbooks/cross-agent-routing.md`.
+
+## Superseded history (2026-11-25 design and build)
+
+This section records the earlier design and is not an active instruction.
+
+- The original 2026-11-25 design had one host-aware component with `agent-mux` as the source of host truth, rule injection at session start and a `PreToolUse` deny. It then covered Herdr Core and legacy Herdr TUI only, with `rex` added later as a third host; it said a detection failure means `none` (fail open). That is superseded: the current implementation has six host states and evidence, denies hosted native/background calls on failures when host indicators are set, and detects Rex with strict validation.
+- Early build notes described `agent-mux --rules [host]`, `agent-route` `session-start|rules|check [--neutral]`, and Codex hook support in `templates/codex-hooks/hooks.json`. The current `agent-route` also has `state`, the stack/worktree protections and Rex/Herdr Core/TUI redirects, and `agent-route` is shared by Claude, Codex, OpenCode and omp.
+- Early OpenCode/omp adapters used the old hook names (`experimental.chat.system.transform`, `tool.execute.before` in OpenCode) and synchronous `spawnSync` calls. The current OpenCode 2.6.7 V2 plugin uses `Plugin.define`, `ctx.session.hook("context")` and `ctx.tool.hook("execute.before")`; both omp adapters use async `execFile` and fail closed for hosted calls.
+- Early notes had the guard only handling `hc run` and granted only the Herdr sessions subtree (`$XDG_CONFIG_HOME/herdr/sessions`). The current guard checks direct `hc`/`rex` (T6), and `pi-agent-host.json` grants the `$XDG_RUNTIME_DIR/herdr-core` subtree plus `$XDG_RUNTIME_DIR/rex/server.sock` (broker socket removed); see `docs/plans/nono-shared-sandbox.md`.
+- Early notes said Codex `spawn_agent` was unverified and Codex long-running jobs were text-only; Codex hook wiring remains in `templates/codex-hooks/hooks.json` and should be confirmed live by the owner. `rex skill setup` hooks are reconciled with the shared `agent-route` injector by the owner (see runbook).
