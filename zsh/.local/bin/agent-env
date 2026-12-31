@@ -83,16 +83,13 @@ if selected:
     os.execvpe(command[0], command, environment)
 
 os.environ.pop("DOPPLER_CLI_SECRETS_PATH", None)
+# Every harness, Claude Code included, runs through the Magpie gateway with these values.
+# The Claude user settings (claude/.claude/settings.json) also select the gateway and
+# take precedence over this environment.
 gateway = ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL")
-# Claude uses its own login by default (as in agent-launch): no gateway variables, injected or inherited.
-# For Claude on the gateway use: agent-launch -g claude
-own = os.path.basename(command[0]) == "claude"
-if own:
-    for name in gateway + ("ANTHROPIC_AUTH_TOKEN",):
-        os.environ.pop(name, None)
 # MODAL_TOKEN_*: the agents own revocable Modal service-user token, so sandboxed `modal` never needs the
 # owners ~/.modal.toml (which the sandbox hides). Injected only when the config has it.
-for name in (() if own else gateway) + ("MCPHUB_DEFAULT_KEY", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
+for name in gateway + ("MCPHUB_DEFAULT_KEY", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"):
     if name in secrets:
         os.environ[name] = secrets[name]
 os.execvp(command[0], command)

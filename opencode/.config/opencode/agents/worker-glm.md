@@ -1,11 +1,8 @@
 ---
-description: Senior implementation worker (Opus 5.5, high effort). For ambiguous or cross-cutting work - debugging with no known cause, multi-module changes, design calls inside a brief.
+description: Complex implementation worker (GLM-5.4, medium effort). For ambiguous or cross-cutting work - debugging with no known cause, multi-module changes, design calls inside a brief.
 mode: all
-model: github-copilot/claude-opus-5.5#high
+model: magpie/pi/ollama-cloud/glm-5.4#medium
 permissions:
-  # Workers commit to their own branch but never push (the orchestrator merges and pushes).
-  # Everything else comes from the managed config (/etc/opencode): add denies here only, never allows,
-  # because agent rules are applied last and an allow would override a managed deny.
   - { action: shell, resource: "git push *", effect: deny }
   - { action: shell, resource: "git -C * push *", effect: deny }
   - { action: shell, resource: "git-in * push *", effect: deny }

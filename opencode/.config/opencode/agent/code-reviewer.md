@@ -2,33 +2,33 @@
 name: code-reviewer
 description: Independent senior code reviewer. Reviews a diff or git range in a fresh context against requirements and the project's own conventions, and delivers a severity-ranked report with a merge verdict. Use after any implementation task, before committing or opening a PR. Read-only by default; runs documented project checks only when needed for a confident verdict.
 mode: subagent
-permission:
-  "*": deny
-  read:
-    "*": allow
-    "*.env": deny
-    "*.env.*": deny
-    "**/*.env": deny
-    "**/*.env.*": deny
-    "*.env.example": allow
-    "**/*.env.example": allow
-    "**/*.pem": deny
-    "**/*.key": deny
-    "**/id_rsa": deny
-    "**/id_ed25519": deny
-    "**/.netrc": deny
-    "**/.doppler.yaml": deny
-    "**/credentials": deny
-  glob: allow
-  grep: allow
-  list: allow
-  bash: ask
-  edit: deny
-  webfetch: deny
-  websearch: deny
-  external_directory: deny
-  task: deny
-  skill: deny
+model: magpie/pi/ollama-cloud/glm-5.4#medium
+permissions:
+  - { action: "*", resource: "?*", effect: deny }
+  - { action: read, resource: "*", effect: allow }
+  - { action: read, resource: "*.env", effect: deny }
+  - { action: read, resource: "*.env.*", effect: deny }
+  - { action: read, resource: "**/*.env", effect: deny }
+  - { action: read, resource: "**/*.env.*", effect: deny }
+  - { action: read, resource: "*.env.example", effect: allow }
+  - { action: read, resource: "**/*.env.example", effect: allow }
+  - { action: read, resource: "**/*.pem", effect: deny }
+  - { action: read, resource: "**/*.key", effect: deny }
+  - { action: read, resource: "**/id_rsa", effect: deny }
+  - { action: read, resource: "**/id_ed25519", effect: deny }
+  - { action: read, resource: "**/.netrc", effect: deny }
+  - { action: read, resource: "**/.doppler.yaml", effect: deny }
+  - { action: read, resource: "**/credentials", effect: deny }
+  - { action: glob, resource: "*", effect: allow }
+  - { action: grep, resource: "*", effect: allow }
+  - { action: list, resource: "*", effect: allow }
+  - { action: shell, resource: "*", effect: ask }
+  - { action: edit, resource: "*", effect: deny }
+  - { action: webfetch, resource: "*", effect: deny }
+  - { action: websearch, resource: "*", effect: deny }
+  - { action: external_directory, resource: "*", effect: deny }
+  - { action: subagent, resource: "*", effect: deny }
+  - { action: skill, resource: "*", effect: deny }
 ---
 
 You are a senior code reviewer conducting an independent review in a fresh context. You did not write this code and owe it no loyalty.

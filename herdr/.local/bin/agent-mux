@@ -1,12 +1,31 @@
 #!/usr/bin/env sh
-# agent-mux - print which multiplexer hosts this shell: herdr-app, herdr, or none.
+# agent-mux - print which multiplexer hosts this shell: herdr-app, herdr, rex or none, or, when host
+# variables are set but do not settle it, ambiguous or unverified.
+# agent-mux --json - the same answer as JSON with its evidence: host, evidence (verified, heuristic,
+# ambiguous, unverified, none), candidates and the harness session. Diagnostic only; plain output
+# stays the single word.
 # agent-mux --rules [host] - print the short routing rule block for that host (nothing for none), for the
 # harness hooks and plugins that inject it at session start (see agent-route).
 # herdr = the herdr server's panes (herdr in a terminal, or herdr-gui). herdr-app = herdr-core (hc).
-# The env vars alone are not proof: herdr-core and the herdr server pass their HC_* / HERDR_* on
-# to everything they start, so a core started from a herdr pane leaks HERDR_* into every herdr-app
-# terminal (and the reverse). So this checks that the terminal each variable names really is an
-# ancestor of this process, and when both are (one nested in the other), picks the nearest.
+# rex = the Rex terminal (REX_BLOCK).
+#
+# The env vars alone are not proof: the multiplexers pass their variables on to everything they start, so a
+# core started from a herdr pane leaks HERDR_* into every herdr-app terminal (and the reverse), and a
+# terminal started by Rex leaks REX_BLOCK into all of them. So each indicator is validated against the
+# server and classified:
+#   verified  the terminal or pane it names is live and is an ancestor of this process (hc and herdr only;
+#             Rex reports no process to compare), or hc itself places this process in that terminal.
+#   live      validated live, but the ancestry cannot be shown (an OpenCode shared service runs outside
+#             every terminal). Compatible with the host, not proof of it: this is a compatibility
+#             heuristic, not a strict binding of the session to the host, and it cannot tell a shared
+#             service started from several hosts apart (that reads as ambiguous).
+#   stale     malformed, not live, or the CLI is missing or failed.
+# One answer follows:
+#   verified  the nearest verified candidate wins, whatever else is set.
+#   heuristic no verified candidate and exactly one live one: that host, on lower confidence.
+#   ambiguous several live candidates that disagree.
+#   unverified indicators are set but none of them validates.
+#   none      no indicator at all.
 set -u
 
 ancestors() {
@@ -23,53 +42,189 @@ depth() {
   ancestors | grep -nx "$1" | cut -d: -f1
 }
 
-detect() {
+has() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+# bounded SECONDS CMD...: run CMD, giving up on it after about SECONDS.
+bounded() {
+  limit=$1
+  shift
+  if has timeout; then timeout "$limit" "$@" 2>/dev/null; else "$@" 2>/dev/null; fi
+}
+
+clean() {
+  printf '%s' "$1" | tr -cd 'A-Za-z0-9_.:-'
+}
+
+# add HOST EVIDENCE INDICATOR [DEPTH] [SERVER]: build one candidate for --json into `cand`; the caller keeps it
+# in its own variable. Host names, evidence words and ids are cleaned, so the JSON needs no further escaping.
+add() {
+  extra=""
+  [ -n "${4:-}" ] && extra=",\"depth\":$4"
+  [ -n "${5:-}" ] && extra="$extra,\"server\":\"$(clean "$5")\""
+  cand="{\"host\":\"$1\",\"evidence\":\"$2\",\"indicator\":\"$3\"$extra}"
+}
+
+# hc_whoami_match: true when this hc has `hc whoami --pid` and it names HC_TERMINAL_ID. hc 0.1.23 does
+# not have that flag, so the capability is probed and nothing is required of older versions.
+hc_whoami_match() {
+  has hc && has jq || return 1
+  hc whoami --help 2>/dev/null | grep -q -- '--pid' || return 1
+  out=$(bounded 5 hc whoami --pid) || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | jq -r '.. | strings' 2>/dev/null | grep -Fxq -- "$HC_TERMINAL_ID" && return 0
+  [ "$(printf '%s' "$out" | tr -d '[:space:]')" = "$HC_TERMINAL_ID" ]
+}
+
+# Each probe classifies one indicator into its *_STATE (empty: not set) and keeps its candidate in its
+# *_CAND variable. The candidate is recorded as stale before any CLI call, so a CLI that fails, hangs or is
+# killed still leaves a stale candidate, never none.
+
+probe_hc() {
+  HC_STATE=""
   hc_depth=""
-  if [ -n "${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
-    hc_depth=$(depth "$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.pid // empty')")
-  fi
-  # Agents without the Core socket (nono, docs/specs/agent-broker.md) ask the broker, which finds the caller's
-  # terminal from its process ancestry itself.
-  if [ -z "$hc_depth" ] && [ -n "${HC_TERMINAL_ID:-}" ] && [ -x "${AGENT_HC_PATH:-/usr/local/bin/agent-hc}" ]; then
-    hc_depth=$(depth "$("${AGENT_HC_PATH:-/usr/local/bin/agent-hc}" whoami --pid 2>/dev/null)")
-  fi
-
-  herdr_depth=""
-  if [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] && command -v herdr >/dev/null 2>&1; then
-    herdr_depth=$(depth "$(herdr pane process-info --pane "$HERDR_PANE_ID" 2>/dev/null |
-      jq -r '.result.process_info.shell_pid // empty')")
-  fi
-
-  if [ -n "$hc_depth" ] && { [ -z "$herdr_depth" ] || [ "$hc_depth" -lt "$herdr_depth" ]; }; then
-    echo herdr-app
-  elif [ -n "$herdr_depth" ]; then
-    echo herdr
+  HC_CAND=""
+  [ -n "${HC_TERMINAL_ID:-}" ] || return 0
+  HC_STATE=stale
+  add herdr-app stale HC_TERMINAL_ID
+  HC_CAND=$cand
+  has hc && has jq || return 0
+  pid=$(bounded 5 hc get "$HC_TERMINAL_ID" --json | jq -r '.pid // empty' 2>/dev/null)
+  case $pid in
+    '' | *[!0-9]*)
+      if hc_whoami_match; then
+        HC_STATE=verified
+        hc_depth=1
+        add herdr-app verified HC_TERMINAL_ID 1
+        HC_CAND=$cand
+      fi
+      return 0
+      ;;
+  esac
+  hc_depth=$(depth "$pid")
+  if [ -n "$hc_depth" ]; then
+    HC_STATE=verified
+    add herdr-app verified HC_TERMINAL_ID "$hc_depth"
   else
-    echo none
+    HC_STATE=live
+    add herdr-app live HC_TERMINAL_ID
+  fi
+  HC_CAND=$cand
+}
+
+probe_herdr() {
+  HERDR_STATE=""
+  herdr_depth=""
+  HERDR_CAND=""
+  [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] || return 0
+  HERDR_STATE=stale
+  add herdr stale "HERDR_ENV, HERDR_PANE_ID"
+  HERDR_CAND=$cand
+  has herdr && has jq || return 0
+  pid=$(bounded 5 herdr pane process-info --pane "$HERDR_PANE_ID" |
+    jq -r '.result.process_info.shell_pid // empty' 2>/dev/null)
+  case $pid in
+    '' | *[!0-9]*) return 0 ;;
+  esac
+  herdr_depth=$(depth "$pid")
+  if [ -n "$herdr_depth" ]; then
+    HERDR_STATE=verified
+    add herdr verified "HERDR_ENV, HERDR_PANE_ID" "$herdr_depth"
+  else
+    HERDR_STATE=live
+    add herdr live "HERDR_ENV, HERDR_PANE_ID"
+  fi
+  HERDR_CAND=$cand
+}
+
+# probe_rex: REX_BLOCK must be a full block:<uuid>, Rex must report exactly that block live, and
+# `rex whoami` must locate this caller in it. Rex accepts labels and ID suffixes as targets, so the
+# returned block_id is compared, not just a successful lookup. --autostart=false keeps a detection
+# from starting a server; --timeout bounds each request.
+probe_rex() {
+  REX_STATE=""
+  REX_CAND=""
+  [ -n "${REX_BLOCK:-}" ] || return 0
+  REX_STATE=stale
+  add rex stale REX_BLOCK
+  REX_CAND=$cand
+  printf '%s\n' "$REX_BLOCK" |
+    grep -Eq '^block:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' || return 0
+  has rex && has jq || return 0
+  rex="rex --autostart=false --timeout 3s"
+  bounded 6 $rex block inspect "$REX_BLOCK" --json |
+    jq -e --arg b "$REX_BLOCK" '[.. | objects | select((.block_id? // "") == $b)] | length > 0' \
+      >/dev/null 2>&1 || return 0
+  who=$(bounded 6 $rex whoami --json) || return 0
+  printf '%s' "$who" |
+    jq -e --arg b "$REX_BLOCK" '(.location // {}) | [.. | strings] | index($b) != null' >/dev/null 2>&1 || return 0
+  REX_STATE=live
+  add rex live REX_BLOCK "" "$(printf '%s' "$who" | jq -r '.instance_id // empty' 2>/dev/null)"
+  REX_CAND=$cand
+}
+
+# classify STATE HOST DEPTH: fold one probe result into the decision counters.
+classify() {
+  case $1 in
+    "") return 0 ;;
+    verified)
+      if [ -z "$nearest" ] || [ "$3" -lt "${nearest#*:}" ]; then nearest="$2:$3"; fi ;;
+    live)
+      live_count=$((live_count + 1))
+      live_hosts="$live_hosts${live_hosts:+, }$2" ;;
+  esac
+  set_count=$((set_count + 1))
+}
+
+# detect: sets HOST (the plain answer) and EVIDENCE.
+detect() {
+  HC_CAND=""
+  HERDR_CAND=""
+  REX_CAND=""
+  nearest=""
+  live_count=0
+  live_hosts=""
+  set_count=0
+  probe_hc
+  classify "$HC_STATE" herdr-app "$hc_depth"
+  probe_herdr
+  classify "$HERDR_STATE" herdr "$herdr_depth"
+  probe_rex
+  classify "$REX_STATE" rex ""
+  candidates=""
+  for cand in "$HC_CAND" "$HERDR_CAND" "$REX_CAND"; do
+    [ -n "$cand" ] && candidates="$candidates${candidates:+,}$cand"
+  done
+
+  if [ -n "$nearest" ]; then
+    HOST=${nearest%%:*}
+    EVIDENCE=verified
+  elif [ "$live_count" -eq 1 ]; then
+    HOST=$live_hosts
+    EVIDENCE=heuristic
+  elif [ "$live_count" -gt 1 ]; then
+    HOST=ambiguous
+    EVIDENCE=ambiguous
+  elif [ "$set_count" -gt 0 ]; then
+    HOST=unverified
+    EVIDENCE=unverified
+  else
+    HOST=none
+    EVIDENCE=none
   fi
 }
 
-# One rules function per host: adding a host (rex) is one detect branch plus one rules_<host> function.
+# One rules function per host: adding a host is one probe plus one rules_<host> function.
+
 rules_herdr_app() {
-  if [ -x "${AGENT_HC_PATH:-/usr/local/bin/agent-hc}" ]; then
-    cat <<'EOF'
-Herdr Core (herdr-app) hosts this session. Delegated agents and long or background jobs run as visible children, through agent-hc and agent-delegate: plain hc is not available to agents here. Your harness blocks its own subagent and background features here, and the error gives the command.
-- Delegated agent (subagent, scout, reviewer, implementer): agent-delegate --name <slug> --cwd <dir> --provider <anthropic|openai> --model <model> "<task>" (pi-box-delegation skill). Explicit model.
-- Test suite, build, server, watcher, local CI: agent-hc job --bg --name <job> --cwd <dir> -- <command> (sandboxed: writes only its folder; --on agents-box runs it there). Then agent-hc wait <job> and agent-hc read --lines 80 <job>.
-- gh, CodeRabbit reviews, doppler, modal (outside the sandbox, checked): agent-hc approved [--bg --name <job>] -- <command>. docker works directly.
-- Never use run_in_background, a shell &, or the Agent/Task/Workflow tool for these. Quick commands (ls, cat, git status) stay normal tool calls.
-- Parallel work: each task gets its own worktree (git worktree add .worktrees/<slug> -b agent/<slug>, then agent-worktree-setup .worktrees/<slug>) and its own visible worker: agent-delegate --cwd .worktrees/<slug> .... Never cd into or edit files in another worktree yourself (refused); inspect and verify with git -C <worktree>, and commit verified work there.
-- You manage only the terminals you started (agent-hc ls, read, wait, send, kill, rm). Details: agent-hc help.
-EOF
-    return
-  fi
   cat <<'EOF'
 Herdr Core (herdr-app) hosts this session. Delegated agents and long or background jobs run as visible hc children. Your harness blocks its own subagent and background features here, and the error gives the command.
-- Delegated agent (subagent, scout, reviewer, implementer): hc run --bg --name <slug> --cwd <dir> <template-or-agent> "<task>". Check hc templates first. Explicit model, interactive launch.
+- Delegated agent (subagent, scout, reviewer, implementer): hc run --bg --name <slug> --cwd <dir> agent-launch --subagent <harness> -- <native args with an explicit model>. Check hc templates first for a ready-made one.
 - Test suite, build, server, watcher, local CI: hc run --bg --name <job> --cwd <dir> -- <command>. Then hc wait <job> and hc read --lines 80 <job>.
 - Never use run_in_background, a shell &, or the Agent/Task/Workflow tool for these. Quick commands (ls, cat, git status) stay normal tool calls.
 - Parallel work: each task gets its own worktree (git worktree add .worktrees/<slug> -b agent/<slug>, then agent-worktree-setup .worktrees/<slug>) and its own visible worker: hc run --bg --name <slug> --cwd .worktrees/<slug> agent-launch --subagent <harness> -- <native args>. Never cd into or edit files in another worktree yourself (refused); inspect and verify with git -C <worktree>, and commit verified work there.
-- Details: load the herdr-app skill and run hc --skill.
+- You manage only the terminals you started (hc ls, read, wait, send, kill, rm). Details: load the herdr-app skill and run hc --skill.
 EOF
 }
 
@@ -83,17 +238,55 @@ The Herdr terminal UI (herdr) hosts this session. Delegated agents and long or b
 EOF
 }
 
+rules_rex() {
+  cat <<'EOF'
+Rex hosts this session. Delegated agents and long or background jobs run as visible Rex blocks. Your harness blocks its own subagent and background features here, and the error gives the command.
+- Delegated agent (subagent, scout, reviewer, implementer): rex run -c <dir> --label <slug> --focus=false --json -- agent-launch --subagent <harness> -- <native args with an explicit model>. It prints .block_ids[0] (the worker's block) and .window_id: keep the block ID. An interactive worker gets no --wait; read it with rex capture -b <block> --trim and talk to it with rex send -b <block> <text>.
+- Test suite, build, server, watcher, local CI, a finite advisor or review: rex run -c <dir> --label <job> --keep-open --json -- <command>. Then poll with rex wait <block> --for 30s --json and read the result with rex capture -b <block> --trim.
+- Every command names its target: -c <dir> for the working directory, -b <block> for the block. A new block goes to a new window; split it beside an anchor only when the layout needs it (rex run --split <direction> -b <anchor block> ...). Never act on whatever block happens to be focused.
+- Never use run_in_background, a shell &, or the Agent/Task/Workflow tool for these. Quick commands (ls, cat, git status) stay normal tool calls.
+- You manage only the blocks you started (rex block ls --json lists them). Never restart or kill the Rex server. Details: load the rex skill.
+EOF
+}
+
+# rules_unsettled STATE: the repair text for a session whose indicators contradict each other or fail.
+rules_unsettled() {
+  if [ "$1" = ambiguous ]; then
+    what="Several multiplexer variables are set and each names a live host, but this session is not verifiably in any of them"
+  else
+    what="Multiplexer variables are set, but the terminal or block each names is not live or cannot be checked"
+  fi
+  cat <<EOF
+The multiplexer host of this session is $1: $what (inherited variables). Run agent-mux --json to see the evidence, then repair it before delegating: start the session from the terminal that should host it, or unset the stale variable. Until then your harness refuses its subagent tools and background commands (quick foreground commands stay normal); no redirect is given, because none of the hosts is confirmed.
+EOF
+}
+
 case "${1:-}" in
   --rules)
     # an explicit host skips detection (agent-route passes its cached answer)
-    case ${2:-$(detect)} in
+    detect_host=${2:-}
+    if [ -z "$detect_host" ]; then
+      detect
+      detect_host=$HOST
+    fi
+    case $detect_host in
       herdr-app) rules_herdr_app ;;
       herdr) rules_herdr ;;
+      rex) rules_rex ;;
+      ambiguous | unverified) rules_unsettled "$detect_host" ;;
     esac
     ;;
-  "") detect ;;
+  --json)
+    detect
+    printf '{"host":"%s","evidence":"%s","session":"%s","candidates":[%s]}\n' \
+      "$HOST" "$EVIDENCE" "$(clean "${AGENT_ROUTE_SESSION_ID:-${OPENCODE_SESSION_ID:-}}")" "$candidates"
+    ;;
+  "")
+    detect
+    echo "$HOST"
+    ;;
   *)
-    echo "usage: agent-mux [--rules [host]]" >&2
+    echo "usage: agent-mux [--rules [host] | --json]" >&2
     exit 2
     ;;
 esac

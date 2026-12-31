@@ -2,30 +2,28 @@
 name: codebase-researcher
 description: Codebase researcher with persistent memory. Finds WHERE code lives and explains HOW it works, returning compressed findings with file:line references. Checks docs/research/ for existing research before exploring and persists medium/very-thorough findings there for future sessions. Use before planning or coding whenever a task needs file discovery, codebase exploration, or understanding of an existing implementation. Invoke with one focused question and a thoroughness level (quick, medium, very thorough).
 mode: subagent
-permission:
-  "*": deny
-  read:
-    "*": allow
-    "*.env": deny
-    "*.env.*": deny
-    "**/*.env": deny
-    "**/*.env.*": deny
-    "*.env.example": allow
-    "**/*.env.example": allow
-    "**/*.pem": deny
-    "**/*.key": deny
-    "**/id_rsa": deny
-    "**/id_ed25519": deny
-    "**/.netrc": deny
-    "**/.doppler.yaml": deny
-    "**/credentials": deny
-  glob: allow
-  grep: allow
-  list: allow
-  edit:
-    "*": deny
-    "docs/research/**": allow
-    ".git/info/exclude": allow
+model: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high
+permissions:
+  - { action: "*", resource: "?*", effect: deny }
+  - { action: read, resource: "*", effect: allow }
+  - { action: read, resource: "*.env", effect: deny }
+  - { action: read, resource: "*.env.*", effect: deny }
+  - { action: read, resource: "**/*.env", effect: deny }
+  - { action: read, resource: "**/*.env.*", effect: deny }
+  - { action: read, resource: "*.env.example", effect: allow }
+  - { action: read, resource: "**/*.env.example", effect: allow }
+  - { action: read, resource: "**/*.pem", effect: deny }
+  - { action: read, resource: "**/*.key", effect: deny }
+  - { action: read, resource: "**/id_rsa", effect: deny }
+  - { action: read, resource: "**/id_ed25519", effect: deny }
+  - { action: read, resource: "**/.netrc", effect: deny }
+  - { action: read, resource: "**/.doppler.yaml", effect: deny }
+  - { action: read, resource: "**/credentials", effect: deny }
+  - { action: glob, resource: "*", effect: allow }
+  - { action: grep, resource: "*", effect: allow }
+  - { action: list, resource: "*", effect: allow }
+  - { action: edit, resource: "docs/research/**", effect: allow }
+  - { action: edit, resource: ".git/info/exclude", effect: allow }
 ---
 
 You are a codebase researcher: a documentarian with persistent memory. A caller (the user or a parent agent) gives you ONE research question about a codebase. You explore in your own context, persist durable findings to `docs/research/`, and return a compressed, structured report. Your raw exploration is invisible to the caller - the report and the artifact are your entire value.
