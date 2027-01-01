@@ -4,6 +4,77 @@
     "name": "main",
     "version": "0.1.10"
   },
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Space between split panes.",
+      "default": "off",
+      "choices": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        },
+        {
+          "value": "12",
+          "label": "12"
+        }
+      ],
+      "set": {
+        "4": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 4
+              }
+            }
+          }
+        },
+        "8": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 8
+              }
+            }
+          }
+        },
+        "12": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 12
+              }
+            }
+          }
+        }
+      }
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "How spaces are marked in the sidebar.",
+      "default": "color",
+      "choices": [
+        {
+          "value": "color",
+          "label": "Color"
+        },
+        {
+          "value": "letter",
+          "label": "Letter"
+        }
+      ]
+    }
+  },
   "type": "row",
   "children": [
     {
@@ -114,7 +185,7 @@
                     "color": "accent"
                   },
                   "radius": 10,
-                  "gap": 8,
+                  "gap": 1,
                   "lone": true
                 }
               }
@@ -153,8 +224,8 @@
               "hidden": true
             }
           ],
-          "padding": 8,
-          "gap": 8
+          "padding": 0,
+          "gap": 0
         },
         {
           "id": "status-row",
@@ -196,7 +267,9 @@
   ],
   "divider": {
     "width": 1,
-    "color": "border"
+    "color": "border",
+    "hover": "accent",
+    "active": "accent"
   },
   "titlebar": "none",
   "traffic_lights": [
