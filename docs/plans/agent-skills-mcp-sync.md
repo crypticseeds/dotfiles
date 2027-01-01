@@ -114,7 +114,7 @@ aws-mcp (`uvx mcp-proxy-for-aws-cli==1.7.0 https://aws-mcp.us-east-1.api.aws/mcp
 1. Docker (`debian:bookworm` + git/python3/make/stow): clone the branch, run
    `make install`-equivalent with stubbed harness dirs; spec criteria 1, 4, 5,
    6, 7 verified.
-2. `code-reviewer` (sonnet) over the full branch diff against spec + plan.
+2. `code-reviewer` (shared reviewer policy: GLM-5.4 medium for standard/routine work; Kimi K3.1 Pro medium only through a gated complex/repeated-failure review) over the full branch diff against spec + plan.
 3. Write the owner's migration command list (spec "One-time migration"):
    removing real-dir AWS copies, `claude plugin disable aws-core`, uninstalling
    duplicate superpowers, removing now-managed unmanaged MCPs, replacing the

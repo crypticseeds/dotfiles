@@ -3,6 +3,13 @@
 How every harness gets its environment on the Linux agent host. Written 2026-11-15
 after the move from `harness/dev` to `harness/dev_maghub`.
 
+Current note (2026-12-31): on agents-box, `zsh/.local/bin/agent-env` pins
+`harness/dev_agents_box` and refuses other `--scope` values; `zsh/.local/bin/agent-launch`
+still defaults to `harness/dev_maghub` for its own scoped launches, so pass
+`--doppler harness/dev_agents_box` when using it on that box. Sections below that mention
+`harness/dev_maghub` record the earlier config; the injection and verification rules are the
+same.
+
 ## One rule
 
     agent-env <agent command>
@@ -22,8 +29,15 @@ scope for both the aliases and the non-interactive wrappers.
   `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `MCPHUB_DEFAULT_KEY`.
   Only these names are injected from the default payload; other payload variables,
   including dynamic loader settings, are ignored. Existing inherited environment variables are retained.
-  Exception: `claude` uses its own login, as in `agent-launch`. It gets only `MCPHUB_DEFAULT_KEY`, and
-  `ANTHROPIC_*`/`OPENAI_*` inherited from the shell are removed. Use `agent-launch -g claude` for the gateway.
+- **Claude uses the Magpie gateway too.** `agent-env` injects the same gateway names for every harness,
+  including `claude`. The stowed Claude user settings (`claude/.claude/settings.json`) also select the
+  local loopback Magpie gateway (`http://127.0.0.1:3425`, placeholder auth token, canonical
+  `pi/ollama-cloud/...` model IDs) and Claude Code gives settings `env` values precedence over variables
+  inherited from the shell or `agent-env`. The remote Doppler gateway lists the same models without the
+  `pi/` prefix (`ollama-cloud/...`); using it requires removing the loopback overrides and updating the
+  model IDs in settings, subagents and skills, with the real credential only from Doppler (`agent-env`
+  or `agent-launch -g`), never committed. Model IDs and efforts follow the shared registry
+  (`agents/.agents/model-routing/models.json`). No secrets live in the settings or this document.
 - **`MCPHUB_STATE_ID` is generated per launch, not stored in Doppler.** MCPHub's browser tools
   (Playwright, Chrome DevTools) need a UUID v4 in the `X-MCPHub-State-Id` header; the `mcphub-web`
   entry in `agents/.agents/manifest.json` fills it from this variable. `agent-env` sets a fresh one
@@ -65,12 +79,15 @@ rules still apply.
 uses `--permission-mode auto`; OMP, OpenCode and Codex enable automatic approval. Codex also uses
 `--no-daemon`. The named harness pack and executable must be available on the worker host.
 
-Auth per launch: `-o` (`--own`) uses the harness's own login: only `MCPHUB_DEFAULT_KEY` and
-`--secret` names are passed. `-g` (`--gateway`) adds `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`,
-`OPENAI_API_KEY` and `OPENAI_BASE_URL`. Defaults are in the `auth_default`
-table at the top of the script: `claude` uses its own login, the others the gateway. The worker
-environment is rebuilt from scratch, so `ANTHROPIC_*` variables from the launching shell
-(including `ANTHROPIC_AUTH_TOKEN`) never reach the agent either way. `agent-launch -h` lists the flags.
+Auth per launch: `-o` (`--own`) withholds the Doppler gateway variables: only `MCPHUB_DEFAULT_KEY`
+and `--secret` names are passed. `-g` (`--gateway`) adds `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`,
+`OPENAI_API_KEY` and `OPENAI_BASE_URL`. The script's `auth_default` table sets `own` for `claude`
+and `gateway` for the other harnesses; Claude itself now routes through the Magpie gateway via its
+stowed user settings (local loopback base URL, placeholder token, `pi/ollama-cloud/...` IDs), and
+`agent-env` injects the same gateway names for every harness, including Claude. Claude settings
+`env` values take precedence over inherited shell/`agent-env` variables. The worker environment is
+rebuilt from scratch, so `ANTHROPIC_*` variables from the launching shell (including
+`ANTHROPIC_AUTH_TOKEN`) never reach the agent directly either way. `agent-launch -h` lists the flags.
 
 OpenCode's tools run in the shared background server (`opencode.service`), which runs outside
 nono and the launch's `bwrap` (verified 2026-11-25: an `agent-launch opencode` session wrote into
@@ -92,11 +109,15 @@ Harness auth files (`~/.claude/.credentials.json`, `~/.codex/auth.json`,
 directory read-write, and on Linux nono refuses to start when a deny sits inside a grant.
 `agent-launch` blanks them instead (see below), except the launched harness's own file.
 
-The shared `pi-agent-host` profile allows connections to the default Herdr Core socket,
-so sandboxed agents can use `hc`. Core launches processes with its own permissions;
-those processes do not automatically inherit the agent's nono sandbox.
+The shared `pi-agent-host` profile allows connections to the Herdr Core socket subtree
+(`$XDG_RUNTIME_DIR/herdr-core`) and the Rex server socket (`$XDG_RUNTIME_DIR/rex/server.sock`),
+so sandboxed agents can use direct `hc` and `rex`. Core and Rex launch processes with their own
+permissions; those processes do not automatically inherit the agent's nono sandbox.
 The profile also grants read-only access to `$XDG_STATE_HOME/herdr-core/default/files`
-(`~/.local/state/herdr-core/default/files` by default) for copied and pasted files.
+(`~/.local/state/herdr-core/default/files` by default) for copied and pasted files, and allows
+writable advisor gate directories (`~/.local/state/advisor-gates`,
+`~/.local/state/opencode/advisor-gates`, `~/.cache/omp/kimi-advisor`) for gate records and
+results only. The old broker socket is removed; see `docs/plans/nono-shared-sandbox.md`.
 
 The profile also grants access to `/run/docker.sock` for Docker diagnostics and container
 operations. Docker socket access gives the client the daemon's full authority, including
@@ -295,14 +316,17 @@ on the new funnel and each needs a decision:
 
 ## Open items
 
-- **`dev_maghub` is missing the non-secret knobs `dev` had**: `ANTHROPIC_AUTH_TOKEN`,
-  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{HAIKU,OPUS,SONNET}_MODEL`,
-  `CLAUDE_CODE_SUBAGENT_MODEL`, `ENABLE_TOOL_SEARCH`. They do not reach agents any more.
-  Add the ones that matter to `dev_maghub` if a launch behaves differently (gateway
-  bearer auth, model overrides, tool search).
-- **No end-to-end model check yet.** `claude -p` probes on 2026-11-15 were rejected at
-  the model layer in both scopes (`claude-opus-5-5`, `claude-sonnet-5-5`, and
-  `kimi-k2.5` under `dev`), so the keys authenticated but no completion was verified.
-  Confirm with a real interactive launch.
+- **`dev_maghub` is missing the non-secret knobs `dev` had**: a gateway auth token,
+  model override variables and `ENABLE_TOOL_SEARCH`. They do not reach agents any more.
+  Model and effort routing now comes from the shared registry (`agents/.agents/model-routing/models.json`)
+  and each harness's config/settings; add only the non-secret routing knobs that still matter if a
+  launch behaves differently (gateway bearer auth, tool search).
+- **Model gateway check.** On 2026-12-31, requests through the local loopback Magpie gateway using
+  the stowed settings form succeeded for `pi/ollama-cloud/deepseek-v4.1-flash:1214` and
+  `pi/ollama-cloud/kimi-k3.1-pro`; the remote Doppler gateway returned results for the same models
+  without the `pi/` prefix (`ollama-cloud/deepseek-v4.1-flash:1214`, `ollama-cloud/kimi-k3.1-pro`).
+  A live interactive launch through `agent-env` and the full Claude tool flow was not run in the
+  routing work; confirm with a real interactive launch. Claude uses the Magpie gateway through its
+  stowed settings and `agent-env` injection.
 - **Default launch scope is fixed.** Only the five standard names are injected from
   `dev_maghub`; use a scoped `agent-launch --secret NAME` for an additional variable.
