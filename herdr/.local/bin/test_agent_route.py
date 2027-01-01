@@ -81,7 +81,8 @@ class Routing(unittest.TestCase):
         self.fake = {"FAKE_LOG": self.log}
         self.base_env = {k: v for k, v in os.environ.items()
                          if k not in ("HC_TERMINAL_ID", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "REX_BLOCK",
-                                      "REX_RUNTIME_DIR", "OPENCODE_SESSION_ID", "AGENT_ROUTE_SESSION_ID", "FAKE_LOG")}
+                                      "REX_RUNTIME_DIR", "OPENCODE_SESSION_ID", "AGENT_ROUTE_SESSION_ID", "FAKE_LOG",
+                                      "AGENT_SANDBOX")}
         self.base_env.update(PATH="%s:%s" % (self.bin, os.environ["PATH"]), XDG_RUNTIME_DIR=self.tmp)
 
     def tearDown(self):
@@ -251,6 +252,14 @@ class Routing(unittest.TestCase):
     REX = {"REX_BLOCK": BLOCK, "FAKE_REX_BLOCK": BLOCK, "FAKE_REX_LOCATE": BLOCK}
     AMBIGUOUS = dict(LIVE, **REX)
     STALE = {"HC_TERMINAL_ID": "t9"}
+    PI = os.uname().nodename.split(".")[0] == "agents-pi"
+    AGENT_REDIRECT = "agent-delegate" if PI else "hc run --bg"
+
+    def core_agent_launch(self, cwd, sandboxed=False):
+        if self.PI:
+            return "agent-delegate --name <slug> --cwd %s" % cwd
+        launcher = "agent-launch --subagent <harness> -- " if sandboxed else "agent-env <harness> "
+        return "hc run --bg --name <slug> --cwd %s %s<native args with an explicit model>" % (cwd, launcher)
 
     def fake_env(self, state):
         env = dict(state)
@@ -269,10 +278,8 @@ class Routing(unittest.TestCase):
         self.assertEqual(code, 0, (tool, tool_input, reason))
 
     def test_verified_and_heuristic_hosts_redirect_delegation_and_background(self):
-        for state, launch in ((self.CORE, "hc run --bg --name <slug> --cwd %s agent-launch --subagent <harness> -- "
-                              "<native args with an explicit model>" % self.tmp),
-                              (self.LIVE, "hc run --bg --name <slug> --cwd %s agent-launch --subagent <harness> -- "
-                              "<native args with an explicit model>" % self.tmp)):
+        for state, launch in ((self.CORE, self.core_agent_launch(self.tmp)),
+                              (self.LIVE, self.core_agent_launch(self.tmp))):
             for tool in ("Agent", "Task", "Workflow", "task", "subagent", "spawn_agent"):
                 self.deny(tool, {}, launch, state)
             self.deny("Bash", self.BG, "hc run --bg --name <slug> --cwd %s -- sh -c 'npm test'" % self.tmp, state)
@@ -284,10 +291,14 @@ class Routing(unittest.TestCase):
         self.deny("Bash", self.BG, "rex run -c %s --label <job> --keep-open --json -- sh -c 'npm test'" % self.tmp, self.REX)
         self.deny("Bash", {"command": "pnpm test"}, "rex run -c %s --label <job> --keep-open --json -- <command>" % self.tmp,
                   self.REX)
-        reason = self.deny("Agent", {}, "rex run -c %s --label <slug> --focus=false --json -- agent-launch "
-                          "--subagent <harness> -- <native args with an explicit model>" % self.tmp, self.REX)
+        reason = self.deny("Agent", {}, "rex run -c %s --label <slug> --focus=false --json -- agent-env <harness> "
+                          "<native args with an explicit model>" % self.tmp, self.REX)
         self.assertIn("rex capture -b <block> --trim", reason)
         self.assertNotIn("rex agent", reason)
+        reason = self.deny("Agent", {}, "rex run -c %s --label <slug> --focus=false --json -- agent-launch "
+                          "--subagent <harness> -- <native args with an explicit model>" % self.tmp,
+                          dict(self.REX, AGENT_SANDBOX="nono"))
+        self.assertIn("rex capture -b <block> --trim", reason)
 
     def test_quick_and_targeted_foreground_commands_stay_normal(self):
         for state in (self.CORE, self.TUI, self.REX, self.LIVE, self.AMBIGUOUS, self.STALE):
@@ -353,10 +364,9 @@ class Routing(unittest.TestCase):
         root = os.path.join(self.tmp, "repo")
         worktree = os.path.join(root, ".worktrees", "feat-a")
         os.makedirs(worktree)
-        for state, launch in ((self.CORE, "hc run --bg --name <slug> --cwd %s agent-launch --subagent <harness> -- "
-                               "<native args with an explicit model>" % worktree),
-                              (self.REX, "rex run -c %s --label <slug> --focus=false --json -- agent-launch "
-                               "--subagent <harness> -- <native args with an explicit model>" % worktree)):
+        for state, launch in ((self.CORE, self.core_agent_launch(worktree)),
+                              (self.REX, "rex run -c %s --label <slug> --focus=false --json -- agent-env <harness> "
+                               "<native args with an explicit model>" % worktree)):
             self.deny("Bash", {"command": "cd .worktrees/feat-a && npm test"}, launch, state, cwd=root)
             self.deny("Edit", {"file_path": os.path.join(worktree, "x.py")}, launch, state, cwd=root)
             self.assertIn("git -C %s" % worktree, self.check("Edit", {"file_path": os.path.join(worktree, "x.py")}, root,
@@ -390,17 +400,17 @@ class Routing(unittest.TestCase):
         self.assertEqual(json.loads(text)["hookSpecificOutput"]["hookEventName"], "SessionStart")
 
     def test_cache_keeps_states_apart_and_reuses_the_answer(self):
-        self.deny("Agent", {}, "hc run --bg", self.CORE)
+        self.deny("Agent", {}, self.AGENT_REDIRECT, self.CORE)
         self.assertEqual(len(self.cache_files()), 1)
         # a second check reuses the cached answer although the terminal is gone meanwhile
-        self.deny("Agent", {}, "hc run --bg", dict(self.CORE, FAKE_HC_PID=""))
+        self.deny("Agent", {}, self.AGENT_REDIRECT, dict(self.CORE, FAKE_HC_PID=""))
         stale = dict(self.STALE, FAKE_LOG=self.log + ".stale")
         self.deny("Agent", {}, "no host could be verified", stale)
         self.assertEqual(len(self.cache_files()), 2)
         self.deny("Bash", self.BG, "no host could be verified", dict(stale, FAKE_LOG=self.log + ".none"))
 
     def test_an_expired_answer_is_detected_again(self):
-        self.deny("Agent", {}, "hc run --bg", self.CORE)
+        self.deny("Agent", {}, self.AGENT_REDIRECT, self.CORE)
         folder = os.path.join(self.tmp, "agent-route-%d" % os.getuid())
         for name in os.listdir(folder):
             path = os.path.join(folder, name)
@@ -412,19 +422,19 @@ class Routing(unittest.TestCase):
         self.deny("Agent", {}, "no host could be verified", dict(self.CORE, FAKE_HC_PID=""))
 
     def test_session_cache_isolation(self):
-        self.deny("Agent", {}, "hc run --bg", self.CORE, session="ses_a")
-        self.deny("Agent", {}, "hc run --bg", self.CORE, session="ses_b")
+        self.deny("Agent", {}, self.AGENT_REDIRECT, self.CORE, session="ses_a")
+        self.deny("Agent", {}, self.AGENT_REDIRECT, self.CORE, session="ses_b")
         self.assertEqual(len(self.cache_files()), 2)
         # session b's entry was written for a live terminal; session c detects afresh and sees it gone
         gone = dict(self.CORE, FAKE_HC_PID="")
         self.deny("Agent", {}, "no host could be verified", gone, session="ses_c")
         self.assertEqual(len(self.cache_files()), 3)
-        self.deny("Agent", {}, "hc run --bg", gone, session="ses_b")
+        self.deny("Agent", {}, self.AGENT_REDIRECT, gone, session="ses_b")
 
     def test_environment_session_identity_is_used_too(self):
-        self.deny("Agent", {}, "hc run --bg", dict(self.CORE, OPENCODE_SESSION_ID="ses_env"))
+        self.deny("Agent", {}, self.AGENT_REDIRECT, dict(self.CORE, OPENCODE_SESSION_ID="ses_env"))
         self.assertEqual(len(self.cache_files()), 1)
-        self.deny("Agent", {}, "hc run --bg", dict(self.CORE, OPENCODE_SESSION_ID="ses_env2"))
+        self.deny("Agent", {}, self.AGENT_REDIRECT, dict(self.CORE, OPENCODE_SESSION_ID="ses_env2"))
         self.assertEqual(len(self.cache_files()), 2)
 
     def test_detection_failure_is_not_cached_as_none(self):
@@ -457,7 +467,7 @@ class Routing(unittest.TestCase):
                              env=self.env(**self.fake_env(self.CORE)))
         got = json.loads(out.stdout)["hookSpecificOutput"]
         self.assertEqual(got["permissionDecision"], "deny")
-        self.assertIn("hc run --bg", got["permissionDecisionReason"])
+        self.assertIn(self.AGENT_REDIRECT, got["permissionDecisionReason"])
 
 
 BG_JOB = {"tool_name": "Bash", "tool_input": {"command": "npm test", "run_in_background": True}, "cwd": "/repo"}
@@ -509,7 +519,7 @@ class RoutingUnit(unittest.TestCase):
         agent = {"tool_name": "Agent", "tool_input": {}, "cwd": "/repo"}
         code, reason = self.check_with(agent, state, pi=True)
         self.assertEqual(code, 2)
-        for text in ('agent-delegate --name <slug> --cwd /repo --provider <anthropic|openai> --model <model> "<task>"',
+        for text in ('agent-delegate --name <slug> --cwd /repo "<task>"', "parent harness, routing and sandbox policy",
                      "pi-box-delegation skill", "agent-delegate resources", "--pi-only"):
             self.assertIn(text, reason)
         self.assertIn("Herdr Core (herdr-app) hosts this session, so the agent tool (a delegated agent)", reason)
@@ -517,10 +527,12 @@ class RoutingUnit(unittest.TestCase):
         code, job = self.check_with(BG_JOB, state, pi=True)
         self.assertIn("hc run --bg --name <slug> --cwd /repo -- sh -c 'npm test'", job)
         self.assertNotIn("agent-delegate", job)
-        # elsewhere the redirect is the direct hc launch
+        # elsewhere the redirect is the direct hc launch; sandbox only when this session is nono-sandboxed
         code, direct = self.check_with(agent, state, pi=False)
-        self.assertIn("hc run --bg --name <slug> --cwd /repo agent-launch --subagent <harness> --", direct)
+        self.assertIn("hc run --bg --name <slug> --cwd /repo agent-env <harness> <native args", direct)
         self.assertNotIn("pi-box-delegation", direct)
+        code, direct = self.check_with(agent, state, env={"AGENT_SANDBOX": "nono"}, pi=False)
+        self.assertIn("hc run --bg --name <slug> --cwd /repo agent-launch --subagent <harness> --", direct)
 
     def test_visible_command(self):
         visible = self.route.visible_command

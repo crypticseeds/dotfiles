@@ -2206,7 +2206,9 @@ def check():
                where == "herdr-app", bool(got) and "Never cd into or edit files in another worktree" in got["additionalContext"])
     bg = {"command": "npm test", "run_in_background": True}
     # on agents-pi, agent-route sends the harness's delegation tools to agent-delegate (pi-box-delegation)
-    delegate = "agent-delegate" if os.uname().nodename.split(".")[0] == "agents-pi" else "hc run --bg"
+    on_pi = os.uname().nodename.split(".")[0] == "agents-pi"
+    delegate = "agent-delegate" if on_pi else "hc run --bg"
+    worktree_agent = "agent-delegate" if on_pi else "agent-env"
     for where, tool, tool_input, denied, cmd in (
             ("herdr-app", "Bash", bg, True, "hc run --bg --name <slug> --cwd"),
             ("herdr-app", "Agent", {"subagent_type": "Explore"}, True, delegate),
@@ -2239,19 +2241,19 @@ def check():
             ("none", "Bash", {"command": "gh stack submit --auto --open"}, False, ""),
             ("none", "Bash", {"command": "git commit -m 'use gh pr create'"}, False, ""),
             # another worktree, under Herdr Core only
-            ("herdr-app", "Bash", {"command": "cd .worktrees/feat-a && npm test"}, True, "agent-launch --subagent"),
+            ("herdr-app", "Bash", {"command": "cd .worktrees/feat-a && npm test"}, True, worktree_agent),
             ("herdr-app", "Edit", {"file_path": str(root / ".worktrees" / "feat-a" / "x.py")}, True, "git -C"),
             ("herdr-app", "Bash", {"command": "git -C .worktrees/feat-a diff"}, False, ""),
             ("herdr-app", "Edit", {"file_path": str(root / "x.py")}, False, ""),
             ("none", "Bash", {"command": "cd .worktrees/feat-a"}, False, ""),
             # Rex: the same redirects with its own visible command; a Rex child operation of this host is already routed
             ("rex", "Bash", bg, True, "rex run -c %s --label <job> --keep-open --json" % root),
-            ("rex", "Agent", {}, True, "rex run -c %s --label <slug> --focus=false --json -- agent-launch --subagent" % root),
+            ("rex", "Agent", {}, True, "rex run -c %s --label <slug> --focus=false --json -- agent-env <harness>" % root),
             ("rex", "Bash", {"command": "pnpm test"}, True, "rex run -c %s --label <job> --keep-open --json -- <command>" % root),
             ("rex", "Bash", {"command": "rex run -c x --json -- npm test", "run_in_background": True}, False, ""),
             ("rex", "Bash", {"command": "rex capture -b b --trim"}, False, ""),
             ("rex", "Edit", {"file_path": str(root / ".worktrees" / "feat-a" / "x.py")}, True,
-             "rex run -c %s --label <slug> --focus=false --json -- agent-launch --subagent" % (root / ".worktrees" / "feat-a")),
+             "rex run -c %s --label <slug> --focus=false --json -- agent-env <harness>" % (root / ".worktrees" / "feat-a")),
             ("rex", "Bash", {"command": "git -C .worktrees/feat-a diff"}, False, ""),
             # an ambiguous host (live Herdr Core and Rex, not verifiably in either) or an unverified one (the terminal
             # is gone): native delegation, background and whole-suite runs are refused with a repair text, no redirect
@@ -2272,7 +2274,7 @@ def check():
         expect("[route hook] %s %s gives no redirect" % (where, tool), False, text in reason)
     # visible child operations of the session's own host are already routed: no second redirect
     for where, command in (("herdr-app", "hc run --bg --name x -- npm test"), ("herdr-app", "hc wait x"),
-                           ("herdr-app", "agent-delegate --name w --cwd x --provider anthropic --model pi/ollama-cloud/glm-5.4 task"),
+                           ("herdr-app", "agent-delegate --name w --cwd x task"),
                            ("rex", "rex run -c x --label j --json -- npm test"), ("rex", "rex wait b --for 30s --json")):
         out = route_run(ROUTE_PRETOOL_HOOK, {"tool_name": "Bash", "tool_input": {"command": command, "run_in_background": True},
                                              "cwd": str(root)}, where)

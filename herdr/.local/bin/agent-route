@@ -90,8 +90,8 @@ STACK_RULE = (
 # agents-pi: agent workers go through the standalone agent-delegate admission queue; the visible command above
 # stays, this only adds the host's admission rule.
 PI_GUIDANCE = ("On this host, load the pi-box-delegation skill and delegate through agent-delegate so the worker "
-               "follows host load limits and stays visible under its parent; check the box with agent-delegate "
-               "resources and pass --pi-only when it lacks headroom.")
+               "inherits the parent agent's harness, routing and sandbox policy, follows host load limits and stays "
+               "visible under its parent; check the box with agent-delegate resources and pass --pi-only when it lacks headroom.")
 UNCHECKED = {"host": "unverified", "evidence": "unverified", "candidates": []}
 
 
@@ -108,13 +108,20 @@ def _hc_job(cwd, command):
             % (shlex.quote(cwd or "<dir>"), cmd))
 
 
+def agent_launcher():
+    """Workers are sandboxed only when the parent session is nono-sandboxed (AGENT_SANDBOX=nono)."""
+    if os.environ.get("AGENT_SANDBOX") == "nono":
+        return "agent-launch --subagent <harness> -- <native args with an explicit model>"
+    return "agent-env <harness> <native args with an explicit model> (agent-env --gateway claude for gateway Claude)"
+
+
 def _hc_agent(cwd):
     if pi_box():
-        return ("agent-delegate --name <slug> --cwd %s --provider <anthropic|openai> --model <model> \"<task>\" "
-                "(pi-box-delegation skill: the worker starts through the host admission queue)"
+        return ("agent-delegate --name <slug> --cwd %s \"<task>\" (pi-box-delegation skill: the worker inherits the "
+                "parent harness, routing and sandbox policy and starts through the host admission queue)"
                 % shlex.quote(cwd or "<dir>"))
-    return ("hc run --bg --name <slug> --cwd %s agent-launch --subagent <harness> -- <native args with an explicit "
-            "model>. Then hc wait <slug> and hc read --lines 80 <slug>" % shlex.quote(cwd or "<dir>"))
+    return ("hc run --bg --name <slug> --cwd %s %s. Then hc wait <slug> and hc read --lines 80 <slug>"
+            % (shlex.quote(cwd or "<dir>"), agent_launcher()))
 
 
 def _herdr_job(cwd, command):
@@ -141,10 +148,9 @@ def _rex_job(cwd, command):
 
 
 def _rex_agent(cwd):
-    return ("rex run -c %s --label <slug> --focus=false --json -- agent-launch --subagent <harness> -- <native "
-            "args with an explicit model>. It prints .block_ids[0] (the worker's block) and .window_id: keep the "
-            "block ID, then watch the worker with rex capture -b <block> --trim (no --wait for an interactive "
-            "worker)" % shlex.quote(cwd or "<dir>"))
+    return ("rex run -c %s --label <slug> --focus=false --json -- %s. It prints .block_ids[0] (the worker's block) "
+            "and .window_id: keep the block ID, then watch the worker with rex capture -b <block> --trim (no --wait "
+            "for an interactive worker)" % (shlex.quote(cwd or "<dir>"), agent_launcher()))
 
 
 # One entry per host: how to say "run it as a child" for a job and for an agent, and where the details are.
