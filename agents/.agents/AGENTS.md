@@ -2,17 +2,17 @@
 
 Default behavior for all agents in all projects. A project-level AGENTS.md and explicit user instructions override this file.
 
-## Multiplexer routing (Herdr)
+## Host routing and visible workers (Herdr/Rex)
 
-Applies whenever `agent-mux` prints `herdr-app` (Herdr Core) or `herdr` (the Herdr terminal UI). This is unconditional and survives resume and compaction.
+Applies whenever `agent-mux` prints `herdr-app` (Herdr Core), `herdr` (the Herdr terminal UI) or `rex`. This policy is unconditional and survives resume and compaction.
 
-- Delegated agents (subagents, scouts, reviewers, implementers) and long or background jobs (test suites, builds, dev servers, watchers, local CI) run as visible multiplexer children, never through your harness's own subagent or background features. Quick commands (ls, cat, git status) stay normal tool calls.
-- Your harness enforces this. It injects the rules at session start, resume and compaction, and refuses the Agent/Task/Workflow tool, `task`, and background shell calls, with the exact command to run instead: `hc run --bg --name <slug> --cwd <dir> -- <cmd>` in herdr-app (agents-pi: `agent-hc job --bg --name <slug> --cwd <dir> -- <cmd>`), `herdr agent start` / `herdr pane run` in herdr. Run that command; do not retry the refused call or ask the user to repeat the rule.
-- Code reviews (`coderabbit review`) and whole test suites are long jobs even when the command looks short: never run them in your own shell, foreground included. Start them with `hc run --bg` (agents-pi: `agent-hc job --bg` for test suites, `agent-hc approved --bg` for `coderabbit review`; herdr: `herdr pane run`), running only that command, then keep working or end your turn until the child reports; do not sit in a long `hc wait`. The routing hook refuses the common forms. Runs aimed at named test files or packages stay normal calls.
-- Where `agent-hc` is installed (agents-pi), agents have no plain `hc`: it could start anything outside every sandbox. Use `agent-hc` in its place (`agent-hc help`): `agent-hc job` for tests, builds and servers (sandboxed; `--on agents-box` runs it on the box), `agent-hc approved -- <gh|coderabbit|doppler|modal ...>` for those tools outside the sandbox, `agent-delegate` for workers, and `agent-hc wait|read|send|kill|rm|ls` for the terminals you started. Every `agent-hc job`, `agent-hc approved` and `agent-delegate` child is a visible terminal under you in the Herdr sidebar, exactly like `hc run --bg`. Read every `hc run`/`hc wait`/`hc read` in these instructions and skills as the `agent-hc` equivalent there. If an `agent-hc` call is refused, report the refusal; never fall back to a shell `&`, `nohup`, `setsid` or your harness's background feature. `docker` works directly everywhere, nono included.
-- Outside both (`agent-mux` prints `none`) nothing changes: use the normal task tool.
+- Delegated agents (workers, scouts, reviewers, implementers) and long or background jobs (test suites, builds, dev servers, watchers, local CI) run as visible host workers or terminal children through the detected Herdr/Rex host, never through your harness's own native subagent or background features. Quick commands (ls, cat, git status) stay normal tool calls.
+- Your harness enforces this. It injects the rules at session start, resume and compaction, and refuses the Agent/Task/Workflow tool, `task`, and background shell calls, with the exact command to run instead: `hc run --bg --name <slug> --cwd <dir> -- <cmd>` in `herdr-app`, `herdr agent start` / `herdr pane run` in `herdr`, and the equivalent verified `rex run` / `rex window new` / `rex split --json` command in `rex`. Run that command; do not retry the refused call or ask the user to repeat the rule.
+- Code reviews (`coderabbit review`) and whole test suites are long jobs even when the command looks short: never run them in your own shell, foreground included. Start them as visible host children (`hc run --bg`, `herdr pane run`, or a verified Rex launch), running only that command, then keep working or end your turn until the child reports; do not sit in a long `hc wait`. The routing hook refuses the common forms. Runs aimed at named test files or packages stay normal calls.
+- Use plain `hc` directly (`hc whoami`, `hc get`, `hc run --bg`, `hc wait|read|send|kill|rm|ls`). There is no wrapper or intermediary; `hc` is called directly. `agent-delegate` is standalone and is only the Pi worker admission queue: it calls `hc` directly and starts a visible worker terminal under you. Use `agent-delegate` for Pi workers and plain `hc` for jobs and terminal operations. Every visible child is a terminal under you in the Herdr sidebar, exactly like `hc run --bg`. If a call is refused, report the refusal; never fall back to a shell `&`, `nohup`, `setsid` or your harness's background feature. `docker` works directly everywhere, nono included.
+- Outside all hosts (`agent-mux` prints `none`) use the normal task tool. When `agent-mux` reports `ambiguous` or `unverified`, do not guess and do not fall back to the native harness worker; report the detection evidence and stop for host repair.
 
-On `agents-pi`, when `agent-mux` reports `herdr-app`, load the `pi-box-delegation` skill before delegating and launch the worker with `agent-delegate`. Check the box with `agent-delegate resources`. If it lacks headroom, pass `--pi-only` to queue for the Pi subject to its load limits. This applies to new and resumed OpenCode sessions. Use normal Herdr routing for jobs that are not agents.
+On `agents-pi`, when `agent-mux` reports `herdr-app`, load the `pi-box-delegation` skill before delegating and launch the worker with `agent-delegate` (the standalone Pi worker admission queue). Check the box with `agent-delegate resources`. If it lacks headroom, pass `--pi-only` to queue for the Pi subject to its load limits. This applies to new and resumed OpenCode sessions. Use normal Herdr routing for jobs that are not agents.
 
 ## Think before coding
 
@@ -55,37 +55,59 @@ Define success criteria. Loop until verified. Evidence, not assertion.
 - No placeholder, stub, or TODO code presented as complete work.
 - After about 3 failed attempts at the same problem, stop. Summarize what you tried and what you learned in an HTML file, then ask.
 
-## Model tiering and delegation
+## Model routing and delegation
 
-Sessions start on the top-tier model (Opus in Claude Code) as the orchestrator: it reasons, plans, writes task specs, delegates, and verifies. Token budget is finite; spend top-tier tokens on judgment, not on work a smaller model can do. The full workflow is in the `orchestrate` and `delegate-visibly` skills.
+The shared routing policy lives in `agents/.agents/model-routing/models.json` (machine-readable registry). The Kimi advisor behavior and output contracts are in `agents/.agents/model-routing/advisor-contract.md`, and harness adapter notes are in `docs/model-routing.md`. This section is authoritative and harness-agnostic; adapters map the registry IDs to their harness syntax.
 
-Route each task to the cheapest tier that can do it reliably. Judge by complexity and blast radius, not by size:
+- **DeepSeek V4.1 Flash 1214 high** (`magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214`, effort `high`) is the default for daily chat, planning, design, routine decomposition, standard implementation and routine CI. DeepSeek is the parent model: it investigates, frames the problem, delegates, verifies and decides.
+- **GLM-5.4 medium** (`magpie/pi/ollama-cloud/glm-5.4`, effort `medium`) handles complex implementation and cross-family review of DeepSeek-authored routine work and Inkling-authored visual/UI work.
+- **Inkling 2 Small medium** (`magpie/pi/ollama-cloud/inkling-2-small`, effort `medium`) handles only explicit visual/UI implementation.
+- **Kimi K3.1 Pro medium** (`magpie/pi/ollama-cloud/kimi-k3.1-pro`, effort `medium`) is the optional design advisor, complex decomposer and complex reviewer. It is read-only, has no shell and no subagents, returns advice only, and gets at most one advice round or one decomposition revision unless the owner asks for more.
 
-| Tier | Claude model | Give it |
-|------|--------------|---------|
-| Small | Haiku | Fully specified, low-judgment work with an exact, checkable outcome: docs and README updates from given facts, adding a line to a package list or config, mechanical edits where the spec names every file and change, running a test suite or build and summarizing the output, quick read-only lookups ("where is X defined"), inventories and formatting. |
-| Mid | Sonnet | Clear spec, real engineering: feature implementation, refactors, bug fixes with a known reproduction, writing tests, medium or thorough codebase research, routine code review. |
-| Top | Opus (the orchestrator itself) | Ambiguous or cross-cutting work: planning and task decomposition, architecture and design calls, debugging with no known cause, security review, review of auth, IAM, secrets, Terraform or anything exposing a service, and verification of every worker's result. |
+Use Kimi only at these explicit triggers:
 
-- Never give a small-tier model a refactor, a multi-file behavior change, a debugging task, or anything where it must choose between designs. When unsure between two tiers, pick the higher one.
-- A task is ready for a smaller model only when its spec states scope, acceptance criteria with exact checks, and out-of-scope items. If you cannot write that spec, the task is not ready to delegate.
-- Escalate on failure, do not retry the same tier: a small-tier worker that fails once or reports ambiguity moves to mid tier; a mid-tier worker that fails two heal rounds hands the task back to the orchestrator.
-- Set the model explicitly on every delegation (`model` on the Agent tool, `--model` in the `herdr agent start`, `hc run` or `agent-delegate` arguments). Never rely on inheritance, which silently runs the worker on the top tier.
-- Other harnesses map the same three tiers to their own equivalents.
+- new architecture, schema, API or data model;
+- security, authentication or data sensitivity;
+- cross-cutting changes spanning multiple modules;
+- ambiguity or high rollback cost;
+- two failed implementation, CI or review cycles;
+- four or more dependent tasks;
+- migrations, ordering or parallelism;
+- an explicit user request.
 
-Which multiplexer you are in:
+Kimi rules:
 
-- The routing block at the top applies when `agent-mux` prints `herdr` or `herdr-app`. Before driving panes, terminals or workers, run `agent-mux` once per session; it reads the process tree, not the environment. `agent-mux --rules` prints the live rules for the host.
+- DeepSeek investigates and frames the problem first; Kimi returns advice only; DeepSeek verifies and decides. The owner confirms product ambiguity.
+- `/kimi-advisor` and `/kimi-decompose` are explicit deterministic manual gates. Automatic DeepSeek-triggered consultation is best-effort, must be labeled as automatic, and must be recorded in the session scratchpad gate record. Gate records never contain raw prompts or secrets.
+- No automatic model escalation. No proprietary runtime models. Never use `low`, `xhigh`, `max` or `auto` effort. Pin model and effort explicitly on every delegation and agent definition; never rely on inheritance. If the pinned model or effort is unavailable, stop and ask; do not silently fall back.
+
+Cross-family review matrix:
+
+| Authored work | Reviewer |
+|---|---|
+| DeepSeek-authored standard/routine | GLM-5.4 medium |
+| GLM-authored complex | Kimi K3.1 Pro medium |
+| Inkling-authored visual/UI | GLM-5.4 medium |
+
+- Keep review cross-family; do not self-review. The normal reviewer is GLM; Kimi review is reserved for complex GLM-authored work, repeated or conflicting failures, or an explicit user request.
+- Additional approved models require explicit addition to `models.json` before any role routes to them. Other open-weight catalog entries are catalog data only.
+- A task is ready to delegate only when its brief states scope, out-of-scope items, write boundaries, acceptance criteria with targeted checks, explicit model and effort, and reviewer model.
+
+Which host you are in:
+
+- The host routing block at the top applies when `agent-mux` prints `herdr`, `herdr-app` or `rex`. Before driving panes, terminals or workers, run `agent-mux` once per session; it validates host ancestry and live host evidence, not the environment alone. `agent-mux --rules` prints the live rules for the host.
+- `herdr-app` (Herdr Core) is the preferred environment. Use the `herdr-app` skill for terminal operations and load `hc --skill` first. The app CLI is only needed to control the window programmatically.
 - `herdr` (herdr in a terminal, or Sheprd): use the `herdr` skill (`herdr --skill`) and `delegate-visibly`.
-- `herdr-app` (Herdr Core) is the preferred environment. Follow the `herdr-app` skill for terminal operations and load `hc --skill` first. The app CLI is only needed to control the window programmatically.
-- `none`: use the normal task tool outside Herdr. If Herdr variables are present but the host cannot be verified, report that before falling back.
-- Never decide from `HERDR_ENV` or `HC_TERMINAL_ID` alone: each daemon passes its variables on to everything it starts, so they leak into the other app's terminals. The answer belongs to this session on this machine; the same project may be open in herdr on one machine and herdr-app on another.
+- `rex`: use the `rex` skill, `rex block inspect` and `rex whoami` to verify the block, and verified `rex run` / `rex window new` / `rex split --json` commands, tracking the returned block ID and capturing bounded output.
+- `none`: use the normal task tool outside managed hosts.
+- `ambiguous` or `unverified`: do not guess and do not silently fall back to a standalone native worker; report the detection evidence and stop for host repair.
+- Never decide from `HERDR_ENV`, `HC_TERMINAL_ID` or `REX_BLOCK` alone: each daemon passes its variables on to everything it starts, so they leak into other app terminals. The answer belongs to this session on this machine; the same project may be open in herdr on one machine and herdr-app on another.
 
 Worktrees and panes:
 
-- Do quick work yourself. In Herdr Core, run all delegated engineering work, including scouts, reviewers and implementers, as named interactive `hc run --bg` children (agents-pi: `agent-delegate`). This routing also applies when another skill calls for built-in subagents. Open a child from the sidebar and click **Keep** when you want a dedicated tab.
-- In Herdr Core, each agent starts its own dev servers, watchers, slow builds, test suites and local CI jobs in named `hc run --bg` child terminals (agents-pi: `agent-hc job --bg`) so the hierarchy shows who owns each job. Report an `hc` or `agent-hc` blocker before switching execution methods. On other hosts, use the host's normal execution method.
-- Give each worker an explicit task, working directory and boundaries. Preserve normal approval prompts. Never auto-approve destructive operations or allow workers to delegate further without explicit authorization.
+- Do quick work yourself. In Herdr Core, run all delegated engineering work, including scouts, reviewers and implementers, as named interactive visible `hc run --bg` children (agents-pi: `agent-delegate`, the standalone Pi worker admission queue). In `herdr`, use `delegate-visibly`. In `rex`, use verified visible Rex launches. This routing also applies when another skill calls for built-in subagents; never use a harness-native subagent on a verified host. Open a child from the sidebar and click **Keep** when you want a dedicated tab.
+- In Herdr Core, each agent starts its own dev servers, watchers, slow builds, test suites and local CI jobs in named `hc run --bg` child terminals (or `herdr pane run` / verified Rex launches on those hosts) so the hierarchy shows who owns each job. Report any host blocker before switching execution methods. On `none`, use the host's normal execution method.
+- Give each worker an explicit task, working directory, model, effort and boundaries. Preserve normal approval prompts. Never auto-approve destructive operations or allow workers to delegate further without explicit authorization.
 - In the legacy Herdr TUI, use `delegate-visibly` for pane placement and scope.
 - One writer per checkout. A single writer may run in the orchestrator's checkout; parallel writers or own-branch work get their own worktree on a local `agent/<slug>` branch: `herdr worktree create` in herdr, `git worktree add .worktrees/<slug>` in herdr-app. In herdr-app, each worktree's work is done by its own visible worker (`hc run --bg --name <slug> --cwd .worktrees/<slug> agent-launch --subagent <harness> -- <native args>`); changing into or editing files in another worktree yourself is refused by the routing hook, while `git -C <worktree>` stays allowed for inspecting, verifying and committing.
 - After creating a worktree, run `agent-worktree-setup <worktree-path>` as its own command before starting a worker: a new worktree has no `.venv`.
