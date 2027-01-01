@@ -29,15 +29,16 @@ scope for both the aliases and the non-interactive wrappers.
   `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `MCPHUB_DEFAULT_KEY`.
   Only these names are injected from the default payload; other payload variables,
   including dynamic loader settings, are ignored. Existing inherited environment variables are retained.
-- **Claude uses the Magpie gateway too.** `agent-env` injects the same gateway names for every harness,
-  including `claude`. The stowed Claude user settings (`claude/.claude/settings.json`) also select the
-  local loopback Magpie gateway (`http://127.0.0.1:3425`, placeholder auth token, canonical
-  `pi/ollama-cloud/...` model IDs) and Claude Code gives settings `env` values precedence over variables
-  inherited from the shell or `agent-env`. The remote Doppler gateway lists the same models without the
-  `pi/` prefix (`ollama-cloud/...`); using it requires removing the loopback overrides and updating the
-  model IDs in settings, subagents and skills, with the real credential only from Doppler (`agent-env`
-  or `agent-launch -g`), never committed. Model IDs and efforts follow the shared registry
-  (`agents/.agents/model-routing/models.json`). No secrets live in the settings or this document.
+- **`claude` is Anthropic-direct; `cc` uses the Magpie gateway.** Plain `claude` (`agent-env claude`)
+  uses Claude Code's own Anthropic login: `agent-env` removes inherited gateway variables and the
+  model-routing settings are not loaded, so it keeps pure Anthropic provider models and no routing
+  policy applies. The `cc` alias (`agent-env --gateway claude --settings ~/.claude/gateway-settings.json`)
+  injects the Doppler gateway names and sets `AGENT_CLAUDE_ROUTING=magpie`; `gateway-settings.json`
+  holds the Magpie model selection, effort, aliases and model-routing configuration (model IDs in the
+  `ollama-cloud/...` form the gateway serves; no credentials in the file). opencode, omp and codex always
+  get the gateway names. Model IDs and efforts follow the shared registry
+  (`agents/.agents/model-routing/models.json`) through each harness adapter. No secrets live in the
+  settings or this document.
 - **`MCPHUB_STATE_ID` is generated per launch, not stored in Doppler.** MCPHub's browser tools
   (Playwright, Chrome DevTools) need a UUID v4 in the `X-MCPHub-State-Id` header; the `mcphub-web`
   entry in `agents/.agents/manifest.json` fills it from this variable. `agent-env` sets a fresh one
@@ -81,13 +82,11 @@ uses `--permission-mode auto`; OMP, OpenCode and Codex enable automatic approval
 
 Auth per launch: `-o` (`--own`) withholds the Doppler gateway variables: only `MCPHUB_DEFAULT_KEY`
 and `--secret` names are passed. `-g` (`--gateway`) adds `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`,
-`OPENAI_API_KEY` and `OPENAI_BASE_URL`. The script's `auth_default` table sets `own` for `claude`
-and `gateway` for the other harnesses; Claude itself now routes through the Magpie gateway via its
-stowed user settings (local loopback base URL, placeholder token, `pi/ollama-cloud/...` IDs), and
-`agent-env` injects the same gateway names for every harness, including Claude. Claude settings
-`env` values take precedence over inherited shell/`agent-env` variables. The worker environment is
-rebuilt from scratch, so `ANTHROPIC_*` variables from the launching shell (including
-`ANTHROPIC_AUTH_TOKEN`) never reach the agent directly either way. `agent-launch -h` lists the flags.
+`OPENAI_API_KEY` and `OPENAI_BASE_URL`, and for Claude also loads `~/.claude/gateway-settings.json`
+and sets `AGENT_CLAUDE_ROUTING=magpie` (sandboxed `cc`). The script's `auth_default` table sets `own`
+for `claude` and `gateway` for the other harnesses. The worker environment is rebuilt from scratch,
+so `ANTHROPIC_*` variables from the launching shell (including `ANTHROPIC_AUTH_TOKEN`) never reach the
+agent directly either way. `agent-launch -h` lists the flags.
 
 OpenCode's tools run in the shared background server (`opencode.service`), which runs outside
 nono and the launch's `bwrap` (verified 2026-11-25: an `agent-launch opencode` session wrote into
@@ -133,10 +132,11 @@ Direct Codex launches through `agent-env` also use `--no-daemon` for local sessi
 An unscoped launch can use `--remote` with the arguments unchanged. A scoped launch rejects
 `--remote` because the remote executor would use its own environment.
 
-Use `agent-launch --subagent` for supported delegated Pi workers. It uses the normal `harness/dev_maghub` config by default. GitHub permissions through mcphub are controlled by the server. Workers must leave GitHub writes to the parent or operator. Claude's nested Bash sandbox currently fails under nono; a direct Claude session lacks nono and the read-only Git metadata protection.
+On `agents-pi`, use the standalone `agent-delegate` queue for delegated workers. `agent-launch --subagent` runs a worker in nono only when the parent session is itself nono-sandboxed (`AGENT_SANDBOX=nono`); a non-sandboxed session launches workers without nono via `agent-env <harness> ...`. Both use the normal `harness/dev_maghub` config by default. GitHub permissions through mcphub are controlled by the server. Workers must leave GitHub writes to the parent or operator. Claude's nested Bash sandbox currently fails under nono; a direct Claude session lacks nono and the read-only Git metadata protection.
 
 ```bash
-hc run --bg --cwd "$HOME/REPOS/redress" agent-launch --subagent codex
+hc run --bg --cwd "$HOME/REPOS/redress" agent-launch --subagent codex   # only when this session is nono-sandboxed
+hc run --bg --cwd "$HOME/REPOS/redress" -- agent-env codex             # non-sandboxed session: no nono
 ```
 
 Every launch inside a Git checkout, not only `--subagent`, runs under an outer `bwrap` that
@@ -321,12 +321,9 @@ on the new funnel and each needs a decision:
   Model and effort routing now comes from the shared registry (`agents/.agents/model-routing/models.json`)
   and each harness's config/settings; add only the non-secret routing knobs that still matter if a
   launch behaves differently (gateway bearer auth, tool search).
-- **Model gateway check.** On 2026-12-31, requests through the local loopback Magpie gateway using
-  the stowed settings form succeeded for `pi/ollama-cloud/deepseek-v4.1-flash:1214` and
-  `pi/ollama-cloud/kimi-k3.1-pro`; the remote Doppler gateway returned results for the same models
-  without the `pi/` prefix (`ollama-cloud/deepseek-v4.1-flash:1214`, `ollama-cloud/kimi-k3.1-pro`).
-  A live interactive launch through `agent-env` and the full Claude tool flow was not run in the
-  routing work; confirm with a real interactive launch. Claude uses the Magpie gateway through its
-  stowed settings and `agent-env` injection.
+- **Model gateway check.** The running local Magpie gateway (`127.0.0.1:3425`, started 2026-12-14)
+  and the remote Doppler gateway both serve `ollama-cloud/...` IDs and reject a `pi/` prefix
+  ("magpie knows no model ..."). The registry, OpenCode, omp, subagents and Claude `cc` gateway
+  settings all use the `ollama-cloud/...` form.
 - **Default launch scope is fixed.** Only the five standard names are injected from
   `dev_maghub`; use a scoped `agent-launch --secret NAME` for an additional variable.

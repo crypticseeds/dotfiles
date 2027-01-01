@@ -15,10 +15,10 @@ The shared policy is harness-agnostic. Adapters such as OpenCode, omp, Claude Co
 
 | Model | Exact Magpie ID | Effort | Roles |
 |---|---|---|---|
-| DeepSeek V4.1 Flash 1214 | `magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214` | high | Default for daily chat, planning, design, routine decomposition, standard implementation, routine CI, investigation and parent decisions |
-| GLM-5.4 | `magpie/pi/ollama-cloud/glm-5.4` | medium | Complex implementation; cross-family review of DeepSeek routine and Inkling visual work |
-| Inkling 2 Small | `magpie/pi/ollama-cloud/inkling-2-small` | medium | Explicit visual/UI implementation only |
-| Kimi K3.1 Pro | `magpie/pi/ollama-cloud/kimi-k3.1-pro` | medium | Gated design advisor, complex decomposer, complex reviewer and repeated-failure reviewer |
+| DeepSeek V4.1 Flash 1214 | `magpie/ollama-cloud/deepseek-v4.1-flash:1214` | high | Default for daily chat, planning, design, routine decomposition, standard implementation, routine CI, investigation and parent decisions |
+| GLM-5.4 | `magpie/ollama-cloud/glm-5.4` | medium | Complex implementation; cross-family review of DeepSeek routine and Inkling visual work |
+| Inkling 2 Small | `magpie/ollama-cloud/inkling-2-small` | medium | Explicit visual/UI implementation only |
+| Kimi K3.1 Pro | `magpie/ollama-cloud/kimi-k3.1-pro` | medium | Gated design advisor, complex decomposer, complex reviewer and repeated-failure reviewer |
 
 Policy constraints:
 
@@ -58,9 +58,9 @@ Reviews stay cross-family; do not self-review. GLM is the normal reviewer. Kimi 
 
 ## Host workers and delegation
 
-All working subagents and long jobs run as visible host workers through the detected host when a managed host is active: Herdr Core (`hc`), Herdr TUI or Rex. Direct `hc` and verified Rex commands are used without an intermediary wrapper. On `agents-pi`, standalone `agent-delegate` is only the Pi worker admission queue and calls `hc` directly. Native harness subagents and background shells are not used on a verified host. Host states `ambiguous` and `unverified` deny hidden fallback and require host repair; `none` uses the host's normal standalone path.
+All working subagents and long jobs run as visible host workers through the detected host when a managed host is active: Herdr Core (`hc`), Herdr TUI or Rex. Direct `hc` and verified Rex commands are used without an intermediary wrapper. On `agents-pi`, standalone `agent-delegate` is only the Pi worker admission queue and calls `hc` directly; its worker defaults to the parent agent's harness, routing and sandbox policy (`cc`/`opencode`/`omp`/`codex` gateway workers, plain `claude` Anthropic-only workers; nono via `agent-launch --subagent` only when the parent is nono-sandboxed), with `--harness`/`--model` as explicit overrides. Native harness subagents and background shells are not used on a verified host. Host states `ambiguous` and `unverified` deny hidden fallback and require host repair; `none` uses the host's normal standalone path.
 
-Every delegation pins its model and effort explicitly; never rely on inheritance. Every task brief states scope, out-of-scope items, write boundaries, acceptance criteria with targeted verification, model and effort, and reviewer model.
+Every delegation pins its model and effort explicitly or uses the parent routing policy's default model for the worker harness; never rely on implicit provider fallback or silent escalation. Every task brief states scope, out-of-scope items, write boundaries, acceptance criteria with targeted verification, model and effort, and reviewer model.
 
 ## Registry schema for adapters
 
@@ -80,6 +80,6 @@ Adapters must read the exact model IDs and roles from this registry rather than 
 
 - **OpenCode**: root default and agent/command bindings use `magpie/...` IDs; per-agent effort uses the harness variant syntax (`#high` or `#medium`) in adapter config. Kimi is a read-only subagent and explicit command.
 - **omp**: `modelRoles` and custom agent definitions map the same registry roles and efforts. Kimi roles stay advisory/decomposition/complex review; normal reviewer is GLM; passive advisor remains disabled.
-- **Claude Code**: reaches open-weight models through the Magpie Anthropic-compatible gateway; adapter may map the gateway prefix (for example `pi/ollama-cloud/...` or remote `ollama-cloud/...`) but keeps the registry models, efforts and allowlist. Kimi is a read-only subagent plus explicit `/kimi-advisor` skill.
-- **Herdr/Rex and `hc`**: visible launchers accept the explicit model/effort arguments exposed by each harness; `agent-delegate` is the standalone Pi worker admission queue. Managed-host adapters enforce visible launches and record Kimi gates.
+- **Claude Code**: two launch modes. `cc` (`agent-env --gateway claude --settings ~/.claude/gateway-settings.json`) is the Magpie gateway session: it sets `AGENT_CLAUDE_ROUTING=magpie`, selects the registry models/efforts/allowlist through the gateway adapter (`ollama-cloud/...`), and the root-owned model-routing hooks (PreModelSwitch, Kimi gates) enforce the policy. Plain `claude` signs in with Anthropic directly, uses pure Anthropic provider models, and the model-routing hooks are no-ops there (the host routing hooks still apply). Shared Claude subagents use Anthropic aliases (`sonnet`, `opus`), which `gateway-settings.json` maps to the registry models in `cc` and leave as Anthropic models in plain `claude`; the Kimi subagent stays pinned to the gateway's Kimi ID and is gateway-only. Kimi is a read-only subagent plus explicit `/kimi-advisor` skill.
+- **Herdr/Rex and `hc`**: visible launchers accept the explicit model/effort arguments exposed by each harness; `agent-delegate` is the standalone Pi worker admission queue and inherits the parent agent's harness, routing and sandbox policy unless `--harness`/`--model` override it. Managed-host adapters enforce visible launches and record Kimi gates.
 - **Factory/runtime notes**: factory runtime jobs follow the same policy; harness/config cleanup is tracked in the routing implementation tasks, not in this shared policy file.

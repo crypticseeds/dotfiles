@@ -23,9 +23,9 @@ This skill forks a harness-native subagent, which is only allowed on a standalon
 ## Gate helper and visible launch (managed hosts only)
 
 - Helper: `agents/.agents/skills/kimi-advisor/scripts/advisor_gate.py` (live `$HOME/.agents/skills/kimi-advisor/scripts/advisor_gate.py`). It stores one JSON record per consultation under `--gate-dir` or `ADVISOR_GATE_DIR`, in the session scratchpad, never in the repository, and never a prompt, diff or secret. Full command list: the frozen interfaces note and `advisor-contract.md#gate-record`.
-- Herdr Core: `hc run --bg --name kimi-decompose --cwd <dir> agent-launch --subagent claude -- <native args with explicit model>`; the native agent argument is `--agent kimi-advisor`. Then `hc wait <child>` and `hc read --lines 80 <child>`.
+- Herdr Core: `hc run --bg --name kimi-decompose --cwd <dir> agent-launch --subagent -g claude -- --agent kimi-advisor --model <pinned>` when this session is nono-sandboxed (`AGENT_SANDBOX=nono`), otherwise `hc run --bg --name kimi-decompose --cwd <dir> agent-env --gateway claude --agent kimi-advisor --model <pinned>`; then `hc wait <child>` and `hc read --lines 80 <child>`.
 - Herdr TUI: `herdr agent start` / `herdr pane run` with the same agent.
-- Rex: `rex run -c <dir> --label kimi-decompose --focus=false --json -- agent-launch --subagent claude -- <native args with explicit model>`, then `rex capture -b <block> --trim`. Use the returned `.block_ids[0]`; never an implicit focused block.
+- Rex: `rex run -c <dir> --label kimi-decompose --focus=false --json -- agent-launch --subagent -g claude -- --agent kimi-advisor --model <pinned>` when this session is nono-sandboxed (`AGENT_SANDBOX=nono`), otherwise `... -- agent-env --gateway claude --agent kimi-advisor --model <pinned>`; then `rex capture -b <block> --trim`. Use the returned `.block_ids[0]`; never an implicit focused block.
 - The worker is started with the task brief as its prompt because it does not see this conversation. Write the brief to a file in the session scratchpad and pass its path, or pass the brief text directly. When the worker finishes, record the result with `complete --gate-id <id> --result-path <path>`. A repeated request for the same session and task reuses the existing record and child; run `reconcile` before any retry after a crash or timeout.
 - If the helper or the launcher is unavailable, do not fall back to a native fork. Report the failure and stop.
 
@@ -35,7 +35,7 @@ This skill is manual only. When DeepSeek decides to consult Kimi on its own unde
 
 ## Decomposition task (fork instructions)
 
-Read `agents/.agents/subagents/kimi-advisor.md` for the binding, the read-only rules and the report shape; they apply in full. Model IDs use the local Magpie gateway form `pi/ollama-cloud/...`; the remote Doppler gateway lists the same models as `ollama-cloud/...` without the `pi/` prefix.
+Read `agents/.agents/subagents/kimi-advisor.md` for the binding, the read-only rules and the report shape; they apply in full. Model IDs use the local Magpie gateway form `ollama-cloud/...`; the remote Doppler gateway lists the same models.
 
 `$ARGUMENTS` is the whole request: the fork does not see the conversation. The caller supplies:
 

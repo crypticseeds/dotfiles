@@ -122,8 +122,11 @@ refuses the harness's own subagent, background and whole-suite runs on every hos
 command (`hc run --bg ...`, `herdr agent start ...`, `rex run ...`). On the Pi, agent workers go through the
 standalone `agent-delegate` admission queue (`bin/agent-delegate`, installed root-owned at
 `/usr/local/bin/agent-delegate`, calling `hc` directly): it samples the Pi's load, queues a worker until there is
-headroom and runs it as a visible child, on the Pi or, with owner approval, on agents-box. There is no broker any
-more: `agent-hc`, `agent-brokerd` and the broker service were removed (`docs/specs/agent-broker.md` keeps the note).
+headroom and runs it as a visible child, on the Pi or, with owner approval, on agents-box. The worker defaults to
+the parent agent's harness, routing and sandbox policy (`cc`/`opencode`/`omp`/`codex` gateway workers, plain `claude`
+Anthropic-only workers; nono via `agent-launch --subagent` only from a nono-sandboxed parent session); `--harness`/`--model`
+override explicitly. There is no broker any more: `agent-hc`,
+`agent-brokerd` and the broker service were removed (`docs/specs/agent-broker.md` keeps the note).
 
 **How (Claude):**
 - Default allow (`Bash(*)`), no ask rules, `WebFetch(domain:*)`: nobody is there to answer a prompt.
@@ -189,7 +192,10 @@ policy it enforces is `agents/.agents/model-routing/`. Fail-safe: when the helpe
 audit-only events (`SessionStart`'s pointer, `PostModelSwitch`, `PostToolUse`, `PreSkillShellCommand`) do nothing,
 while the gate-critical ones refuse with a schema-valid deny or block and the repair reason: `UserPromptExpansion`
 and `Stop` (the first stop only, never a `stop_hook_active` retry), `PreToolUse` for a Kimi `Skill`/`Agent`/`Task`
-call only (other skills and subagents are untouched), and `PreModelSwitch`. Wired events:
+call only (other skills and subagents are untouched), and `PreModelSwitch`. Every model-routing hook is active only
+in Magpie gateway Claude sessions: the wrapper exits 0 before running the helper unless `AGENT_CLAUDE_ROUTING=magpie`
+(set by `cc` and `agent-launch -g claude`). Plain `claude` signs in with Anthropic directly and keeps pure provider
+models; the route hooks and the guard hook stay active in both. Wired events:
 
 | Event | Matcher | What the helper does |
 |---|---|---|
@@ -449,7 +455,7 @@ Start every agent through `agent-env`, which injects the LLM gateway keys and `M
 from `harness/dev_maghub` into the process environment. Doppler can keep an [encrypted fallback
 snapshot](https://docs.doppler.com/docs/automatic-fallbacks) on disk.
 
-    agent-env claude --agent implementer
+    agent-env --gateway claude --agent implementer   # Magpie gateway (cc); omit --gateway for Anthropic-direct
 
 On Linux the zsh aliases do this for `claude`, `cc`, `opencode`, `oc` (`opencode --auto`), `omp`
 (`--approval-mode=yolo`) and `codex`, and the `hc` / `rex` wrappers do it for non-interactive launches;
@@ -471,7 +477,7 @@ fetch `GH_TOKEN` from `harness/dev` on their own, independently of the agent env
 **Agents starting other agents** (new herdr panes, worktrees, delegated sessions): spell out the full
 command, because aliases exist only in interactive zsh and a pane's environment is not the parent agent's:
 
-    herdr pane run <pane-id> 'cd ~/REPOS/<repo> && agent-env claude --agent implementer'
+    herdr pane run <pane-id> 'cd ~/REPOS/<repo> && agent-env --gateway claude --agent implementer'
     herdr pane run <pane-id> 'cd ~/REPOS/<repo> && agent-env opencode --auto'
     herdr pane run <pane-id> 'cd ~/REPOS/<repo> && agent-env omp --approval-mode=yolo'
 
