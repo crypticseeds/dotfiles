@@ -4,7 +4,7 @@ Shared, frontmatter-free contract for Kimi K3.1 Pro as design advisor, complex d
 
 ## Authority and boundaries
 
-- Model: `magpie/pi/ollama-cloud/kimi-k3.1-pro`, effort `medium`, pinned explicitly. Harness adapters may only adapt the ID syntax; they must not change the model, effort or role.
+- Model: `magpie/ollama-cloud/kimi-k3.1-pro`, effort `medium`, pinned explicitly. Harness adapters may only adapt the ID syntax; they must not change the model, effort or role.
 - Kimi is read-only. It has no shell, no file edits, no web writes and cannot dispatch subagents.
 - Kimi returns advice only. It performs at most one advice round or one decomposition revision per request unless the owner explicitly asks for more.
 - The parent DeepSeek session investigates and frames the problem, supplies the relevant context, verifies Kimi's advice and decides. Kimi does not decide the outcome.
@@ -110,7 +110,7 @@ Required fields:
   "host": "none|herdr-app|herdr|rex|ambiguous|unverified",
   "child_id": "string-or-null",
   "block_id": "string-or-null",
-  "requested_model": "magpie/pi/ollama-cloud/kimi-k3.1-pro",
+  "requested_model": "magpie/ollama-cloud/kimi-k3.1-pro",
   "requested_effort": "medium",
   "resolved_model": "string-or-null",
   "resolved_effort": "string-or-null",

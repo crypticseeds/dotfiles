@@ -241,6 +241,8 @@ ALLOWED_DOMAINS = [
     # Langfuse traces and model APIs for evals run from sandboxed code (owner decision 2026-12-05); Hugging Face
     # serves model and dataset files from *.huggingface.co and *.hf.co
     "cloud.langfuse.com", "us.cloud.langfuse.com", "api.anthropic.com", "api.openai.com",
+    # Magpie / MCPHub LAN endpoints (the remote LLM gateway and MCPHub).
+    "10.10.25.*", "*.devopsfoundry.com",
     "huggingface.co", "*.huggingface.co", "*.hf.co",
 ]
 # Run outside the sandbox. They still go through the permission rules above, which is where the
@@ -490,6 +492,12 @@ def block(reason):
     print(json.dumps({"decision": "block", "reason": reason}))
 def hosted():
     return any(os.environ.get(k) for k in ("HC_TERMINAL_ID", "REX_BLOCK")) or os.environ.get("HERDR_ENV") == "1"
+# Model routing (the Kimi gates and the registry checks) applies only to Magpie gateway Claude sessions:
+# cc (agent-env --gateway claude) and agent-launch -g claude set AGENT_CLAUDE_ROUTING=magpie and load
+# gateway-settings.json. Plain `claude` signs in with Anthropic directly and keeps pure provider models;
+# every model-routing hook is a silent no-op there. The host routing hooks (route-*) stay global.
+if not mode.startswith("route-") and os.environ.get("AGENT_CLAUDE_ROUTING") != "magpie":
+    sys.exit(0)
 text, ok = "", False
 if os.access(script, os.R_OK):
     try:
@@ -562,6 +570,8 @@ ROUTE_PRETOOL_HOOK = {
 # Run through _HOOK_WRAPPER: a missing or failing helper (its own exit 1) never silently allows a gate-critical
 # call. UserPromptExpansion, PreToolUse (Kimi calls only), PreModelSwitch and Stop get the wrapper's deny or block
 # JSON with the repair reason instead (Stop: the first stop only); the audit-only events no-op.
+# All of these are scoped to Magpie gateway Claude sessions (AGENT_CLAUDE_ROUTING=magpie, set by cc and
+# agent-launch -g claude): plain `claude` runs Anthropic-direct and the wrapper exits 0 before running anything.
 ADVISOR_GATE_DIR = "$HOME/.local/state/advisor-gates"
 ADVISOR_HELPER = "$HOME/.agents/skills/kimi-advisor/scripts/advisor_gate.py"
 
@@ -712,11 +722,10 @@ AGENT_HOST_EXCLUDED = ["git *", "gh *", "git-in *", "pre-commit *", "herdr *", "
 # second managed settings file (claude_nono_settings, installed at NONO_CLAUDE_SETTINGS) over the real one, and
 # extends the pi-agent-claude nono profile, which carries what Claude's sandbox did and nono lacks by default:
 # a website allowlist for the whole session (nono's claude-code profile for Anthropic's own hosts, plus
-# ALLOWED_DOMAINS and NONO_EXTRA_DOMAINS). Reads and writes need nothing extra: nono grants by allow-list, and
+# ALLOWED_DOMAINS). Reads and writes need nothing extra: nono grants by allow-list, and
 # none of the Read() deny paths is granted (checked 2026-11-27). Plain `claude` keeps the regular settings.
 NONO_CLAUDE_SETTINGS = "/etc/claude-code/nono/managed-settings.json"
 NONO_NETWORK_PROFILE = "claude-code"
-NONO_EXTRA_DOMAINS = ["mcphub.internal.devopsfoundry.com"]
 NONO_CLAUDE_PROFILE = HERE.parent.parent / "zsh" / ".config" / "nono" / "profiles" / "pi-agent-claude.json"
 # $25 promo credits granted 2026-10-25 expired after 2026-11-01: the guard refuses `coderabbit review
 # --use-credits` again. A date (YYYY-MM-DD) allows it through that day; "" = never.
@@ -1135,7 +1144,7 @@ def nono_claude_profile():
                                 "pi-agent-host plus Claude's sandbox website allowlist, for agent-launch claude."},
         "extends": "pi-agent-host",
         "network": {"network_profile": NONO_NETWORK_PROFILE,
-                    "allow_domain": uniq(ALLOWED_DOMAINS + NONO_EXTRA_DOMAINS)},
+                    "allow_domain": uniq(ALLOWED_DOMAINS)},
     }
 
 
@@ -1434,7 +1443,7 @@ AGENT_HOST_NORMAL = [  # (command, fixture, opencode/omp decision): allowed in C
     ("git push -u origin feat/x", "clean", "allow"), ("git-in . push origin feat/x", "clean", "allow"),
     ("agent-clean", "clean", "allow"), ("agent-clean --caches .worktrees/x", "clean", "allow"),
     ("agent-delegate resources", "clean", "allow"),
-    ("agent-delegate --name t --cwd . --provider anthropic --model pi/ollama-cloud/glm-5.4 task", "clean", "allow"),
+    ("agent-delegate --name t --cwd . task", "clean", "allow"),
     ("git-in . push --force-with-lease origin feat/x", "clean", "allow"),
     ("git-in . commit -m 'feat: x'", "clean", "allow"), ("git-in . branch feat/y origin/main", "clean", "allow"),
     ("git-in . -c user.name=x commit -m x", "clean", "allow"), ("git -C . status", "clean", "allow"),
@@ -1473,7 +1482,7 @@ AGENT_HOST_NORMAL = [  # (command, fixture, opencode/omp decision): allowed in C
     ("hc put test ./report.txt", "clean", "allow"), ("hc --help", "clean", "allow"),
     # Rex, direct: a visible block for a job, then capture, wait, send, listing and inspection
     ("rex run -c . --label test --keep-open --json -- make test", "clean", "allow"),
-    ("rex run -c . --label test --focus=false --json -- agent-launch --subagent claude -- --agent x --model pi/ollama-cloud/glm-5.4", "clean", "allow"),
+    ("rex run -c . --label test --focus=false --json -- agent-launch --subagent claude -- --agent x --model ollama-cloud/glm-5.4", "clean", "allow"),
     ("rex split -b b1 --json -- make test", "clean", "allow"), ("rex window new test -c . --json -- make test", "clean", "allow"),
     ("rex capture -b b1 --trim", "clean", "allow"), ("rex wait b1 --for 30s --json", "clean", "allow"),
     ("rex send -b b1 'done'", "clean", "allow"), ("rex block ls --json", "clean", "allow"), ("rex block inspect b1 --json", "clean", "allow"),
@@ -1499,7 +1508,7 @@ AGENT_HOST_NORMAL = [  # (command, fixture, opencode/omp decision): allowed in C
     ("opencode api post /api/experimental/session/ses_x/wait", "clean", "allow"),
     ("opencode api post /api/session/ses_x/permission/per_x/reply -d '{\"decision\":\"once\"}'", "clean", "allow"),
     ("opencode service status", "clean", "allow"), ("opencode session list", "clean", "allow"),
-    ("omp -p --model pi/ollama-cloud/glm-5.4 'Reply ok'", "clean", "allow"), ("omp --resume 1a2b -p 'continue'", "clean", "allow"),
+    ("omp -p --model ollama-cloud/glm-5.4 'Reply ok'", "clean", "allow"), ("omp --resume 1a2b -p 'continue'", "clean", "allow"),
     # documentation; opencode and omp keep the plain `*.env.*` deny
     ("git add .env.example", "envex", "deny"), ("git diff --staged -- .env.example", "envex", "deny"),
     ("git commit -m 'docs: add .env.example'", "envex", "deny"),
@@ -1586,6 +1595,8 @@ def check():
     import shutil
     import tempfile
     failures = total = 0
+    # These cases exercise Claude's own bwrap sandbox, even when the suite itself runs in a nono job.
+    direct_claude_env = {k: v for k, v in os.environ.items() if k != "AGENT_SANDBOX"}
 
     def expect(label, want, got):
         nonlocal failures, total
@@ -1596,7 +1607,7 @@ def check():
 
     def hook_denies(entry, payload):
         out = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], input=json.dumps(payload),
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=direct_claude_env)
         if out.returncode or out.stderr:
             expect("[hook runs cleanly] %s" % str(payload)[:60], "", out.stderr)
         return '"permissionDecision": "deny"' in out.stdout
@@ -1727,12 +1738,13 @@ def check():
                shlex.quote(str(GUARD_POLICY_FILE)), shlex.quote(str(GUARD_SCRIPT)))}]},
                {"tool_input": {"command": "git status"}, "cwd": str(HERE)}))
     selftest = subprocess.run(["python3", str(GUARD_SCRIPT), "--selftest"], capture_output=True, text=True,
-                              env=dict(os.environ, AGENT_GUARD_POLICY=str(GUARD_POLICY_FILE)))
+                              env=dict(direct_claude_env, AGENT_GUARD_POLICY=str(GUARD_POLICY_FILE)))
     expect("[agent-host] agent_guard.py --selftest passes", 0, selftest.returncode)
     if selftest.returncode:
         print(selftest.stdout[-800:], selftest.stderr[-400:])
     missing = subprocess.run(["python3", str(GUARD_SCRIPT), "--neutral"], input='{"command": "git status"}',
-                             capture_output=True, text=True, env=dict(os.environ, AGENT_GUARD_POLICY="/nonexistent"))
+                             capture_output=True, text=True,
+                             env=dict(direct_claude_env, AGENT_GUARD_POLICY="/nonexistent"))
     expect("[agent-host] a missing policy denies (neutral: exit 2 and a reason)", (2, True),
            (missing.returncode, "failing closed" in missing.stdout))
     root = pathlib.Path(tempfile.mkdtemp(prefix="guard-root-"))
@@ -2001,7 +2013,7 @@ def check():
         entry = guard_entry(guard_policy("linux", [str(root)], explain_sandboxed_chains=flag))
         payload = {"command": chain, "cwd": fixtures["clean"], "harness": harness}
         out = subprocess.run(["sh", "-c", entry["hooks"][0]["command"] + " --neutral"], input=json.dumps(payload),
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=direct_claude_env)
         expect("[agent-host guard, neutral] chained push, explain=%s, harness=%s" % (flag, harness),
                2 if denied else 0, out.returncode)
     for d in made:
@@ -2092,9 +2104,11 @@ def check():
 
     def hook_env(home):
         env = {k: v for k, v in os.environ.items()
-               if k not in ("HC_TERMINAL_ID", "HERDR_ENV", "HERDR_PANE_ID", "REX_BLOCK", "AGENT_SANDBOX", "ADVISOR_GATE_DIR")}
+               if k not in ("HC_TERMINAL_ID", "HERDR_ENV", "HERDR_PANE_ID", "REX_BLOCK", "AGENT_SANDBOX", "ADVISOR_GATE_DIR",
+                            "AGENT_CLAUDE_ROUTING")}
         env.update(HOME=str(home), PATH="%s:%s:%s" % (fake_home / ".local" / "bin", stubs, os.environ["PATH"]),
-                   XDG_RUNTIME_DIR=rt_dir, ADVISOR_MODELS_PATH=str(models))  # the repo's agent-mux and agent-route first
+                   XDG_RUNTIME_DIR=rt_dir, ADVISOR_MODELS_PATH=str(models),
+                   AGENT_CLAUDE_ROUTING="magpie")  # gateway Claude: the model-routing hooks are active
         return env
 
     def run_hook(command, payload, env):
@@ -2157,6 +2171,26 @@ def check():
         expect("[advisor hook] %s prints the documented output" % event, True, want(out.stdout))
     expect("[advisor hook] the gate dir is the one the command names", True,
            any(f.startswith("gate-") for f in os.listdir(fake_home / ".local" / "state" / "advisor-gates")))
+    # plain `claude` (Anthropic direct: no gateway marker): every model-routing / Kimi hook is a silent no-op
+    plain_env = hook_env(fake_home)
+    plain_env.pop("AGENT_CLAUDE_ROUTING")
+    for event, entry, payload in (
+            ("SessionStart", ADVISOR_HOOKS["SessionStart"][0], {"hook_event_name": "SessionStart", "source": "startup"}),
+            ("PreModelSwitch", ADVISOR_HOOKS["PreModelSwitch"][0], {"to_model": "claude-opus-5-5"}),
+            ("PreModelSwitch-effort", ADVISOR_HOOKS["PreModelSwitch"][0], {"effort": "xhigh"}),
+            ("PreToolUse", ADVISOR_PRETOOL_HOOK, {"tool_name": "Skill", "tool_input": {"skill": "kimi-advisor"}}),
+            ("UserPromptExpansion", ADVISOR_HOOKS["UserPromptExpansion"][0],
+             {"command_name": "kimi-advisor", "prompt": "/kimi-advisor x", "session_id": "plain"}),
+            ("Stop", ADVISOR_HOOKS["Stop"][0], {"session_id": "ses-advisor", "stop_hook_active": False})):
+        out = run_hook(entry["hooks"][0]["command"], payload, plain_env)
+        expect("[advisor hook] plain claude %s is a no-op" % event, (0, ""), (out.returncode, out.stdout))
+    # a missing helper must not block a plain claude session either
+    for event, entry in (("SessionStart", ADVISOR_HOOKS["SessionStart"][0]),
+                         ("PreModelSwitch", ADVISOR_HOOKS["PreModelSwitch"][0]),
+                         ("PreToolUse", ADVISOR_PRETOOL_HOOK), ("Stop", ADVISOR_HOOKS["Stop"][0])):
+        out = run_hook(entry["hooks"][0]["command"], dict(kimi_call, stop_hook_active=False),
+                       dict(hook_env(stubs), AGENT_CLAUDE_ROUTING="none"))
+        expect("[advisor hook] plain claude, missing helper %s is a no-op" % event, (0, ""), (out.returncode, out.stdout))
 
     for where in hosts_env:
         out = route_run(ROUTE_SESSION_HOOK, {"hook_event_name": "SessionStart", "source": "resume"}, where)

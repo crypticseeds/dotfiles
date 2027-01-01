@@ -2,10 +2,10 @@
 
 This instruction file applies to OpenCode sessions and supersedes the Claude Haiku/Sonnet/Opus tier table in the shared `AGENTS.md`. The authoritative machine-readable policy is `~/.agents/model-routing/models.json`, with the Kimi contract in `~/.agents/model-routing/advisor-contract.md` and adapter notes in the dotfiles `docs/model-routing.md`.
 
-- DeepSeek V4.1 Flash 1214 (`magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214`, effort `high`) is the default for chat, planning, design, routine decomposition, standard implementation, routine CI and investigation. Root `model` uses the bare ID; `build`, `plan`, `implementer`, `codebase-researcher` and `worker-deepseek` pin `#high`.
-- GLM-5.4 (`magpie/pi/ollama-cloud/glm-5.4`, effort `medium`) handles complex implementation (`worker-glm`) and cross-family review of DeepSeek routine and Inkling visual work (`code-reviewer`, `security-reviewer`).
-- Inkling 2 Small (`magpie/pi/ollama-cloud/inkling-2-small`, effort `medium`) handles explicit visual/UI implementation only (`worker-inkling`); never use it for routine work.
-- Kimi K3.1 Pro (`magpie/pi/ollama-cloud/kimi-k3.1-pro`, effort `medium`) is the gated read-only design advisor, complex decomposer and complex/repeated-failure reviewer (`kimi-advisor`). Never auto-invoke Kimi for routine work.
+- DeepSeek V4.1 Flash 1214 (`magpie/ollama-cloud/deepseek-v4.1-flash:1214`, effort `high`) is the default for chat, planning, design, routine decomposition, standard implementation, routine CI and investigation. Root `model` uses the bare ID; `build`, `plan`, `implementer`, `codebase-researcher` and `worker-deepseek` pin `#high`.
+- GLM-5.4 (`magpie/ollama-cloud/glm-5.4`, effort `medium`) handles complex implementation (`worker-glm`) and cross-family review of DeepSeek routine and Inkling visual work (`code-reviewer`, `security-reviewer`).
+- Inkling 2 Small (`magpie/ollama-cloud/inkling-2-small`, effort `medium`) handles explicit visual/UI implementation only (`worker-inkling`); never use it for routine work.
+- Kimi K3.1 Pro (`magpie/ollama-cloud/kimi-k3.1-pro`, effort `medium`) is the gated read-only design advisor, complex decomposer and complex/repeated-failure reviewer (`kimi-advisor`). Never auto-invoke Kimi for routine work.
 
 Use Kimi only for the triggers in the registry: new architecture/schema/API/data model, security/auth/data sensitivity, cross-cutting multi-module changes, ambiguity/high rollback cost, two failed implementation/CI/review cycles, four or more dependent tasks, migrations/ordering/parallelism, or an explicit user request. Kimi gets at most one advice round or one decomposition revision per request, returns advice only, and has no shell, edits, web or subagents. The DeepSeek parent frames the problem, verifies Kimi's advice and decides; the owner confirms product ambiguity.
 

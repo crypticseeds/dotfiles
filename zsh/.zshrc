@@ -146,3 +146,7 @@ for p in \
   /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh; do
   [ -f "$p" ] && source "$p" && break
 done
+
+
+# Added by Antigravity CLI installer
+export PATH="/home/ai/.local/bin:$PATH"

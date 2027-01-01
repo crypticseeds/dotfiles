@@ -35,10 +35,11 @@
       "us.cloud.langfuse.com",
       "api.anthropic.com",
       "api.openai.com",
+      "10.10.25.*",
+      "*.devopsfoundry.com",
       "huggingface.co",
       "*.huggingface.co",
-      "*.hf.co",
-      "mcphub.internal.devopsfoundry.com"
+      "*.hf.co"
     ]
   }
 }

@@ -65,11 +65,14 @@ case "${1:-}" in
   omp) profile=omp; binary=$HOME/.bun/bin/omp; native=(--approval-mode=yolo) ;;
   opencode) profile=opencode; binary=$HOME/.opencode/bin/opencode; native=(--auto) ;;
   codex) profile=codex; binary=$HOME/.local/bin/codex; native=(--no-daemon --ask-for-approval never) ;;
-  agy|antigravity) profile=antigravity; binary=$(command -v agy) ;;
+  agy|antigravity) profile=antigravity; binary="$HOME/.local/bin/agy" ;;
   *) usage; exit 2 ;;
 esac
 shift
 auth=${auth:-${auth_default[$profile]}}
+if [[ $profile == claude && $auth == gateway ]]; then
+  native+=(--settings "$HOME/.claude/gateway-settings.json")
+fi
 names=$common_names
 if [[ $auth == gateway ]]; then names=$gateway_names,$names; fi
 if $standalone && [[ $profile != opencode ]]; then
@@ -112,7 +115,9 @@ fi
 # proxy puts nono in proxy mode, which blocks localhost TCP, and opencode needs it both ways (a client connects
 # to the shared server, whose tools run outside nono anyway; -s starts its own server inside the sandbox).
 use_gh_proxy=true
-if [[ $profile == opencode ]]; then use_gh_proxy=false; fi
+# opencode needs its shared-server/localhost sockets; antigravity has no nono pack/allowlist for its OAuth and
+# API hosts, so both run outside proxy mode (no gh credential proxy).
+if [[ $profile == opencode || $profile == antigravity ]]; then use_gh_proxy=false; fi
 $use_gh_proxy && permissions+=(--credential gh_api --credential gh_git)
 if $use_gh_proxy && $worker; then
   # Workers read GitHub, never write it: REST GETs, and git fetch (info/refs GET, upload-pack POST).
@@ -141,6 +146,23 @@ if [[ $profile == claude ]]; then
     if claude_target=$(realpath -e -- "$HOME/.claude/$claude_file" 2>/dev/null); then
       permissions+=(--read "${claude_target%/*}")
     fi
+  done
+fi
+if [[ $profile == omp ]]; then
+  # omp's agents/, extensions/ and themes/ files are stow symlinks into the dotfiles package: grant the
+  # resolved package dir read (one dir covers agents/*.md, extensions/*.ts and themes/*).
+  for omp_link in "$HOME/.omp/agent/extensions/claude-statusline.ts" "$HOME/.omp/agent/config.yml"; do
+    if omp_target=$(realpath -e -- "$omp_link" 2>/dev/null); then
+      omp_dir=${omp_target%/*}
+      if [[ $(basename "$omp_dir") =~ ^(agents|extensions|themes)$ ]]; then omp_dir=${omp_dir%/*}; fi
+      permissions+=(--read "$omp_dir")
+    fi
+  done
+  # omp's magpie provider and magpie-artifacts MCP talk to the local gateway on 127.0.0.1:3425; the GH
+  # credential proxy puts nono in proxy mode, which blocks loopback TCP unless the port is opened.
+  permissions+=(--open-port 3425)
+  for omp_sock in "$HOME/.omp/run/daemon/daemon.sock" "${XDG_RUNTIME_DIR:-/tmp}/moshi-hook.sock"; do
+    if [[ -S $omp_sock ]]; then permissions+=(--allow-unix-socket "$omp_sock"); fi
   done
 fi
 if [[ $profile == opencode ]]; then
@@ -184,6 +206,13 @@ if $worker && [[ ${#write_dirs[@]} -ne 0 ]]; then
 fi
 outer=(/usr/bin/bwrap --unshare-user --disable-userns --bind / / --dev-bind /dev /dev)
 host_profile=pi-agent-host
+# antigravity has no nolabs-ai nono pack; the user profile carries its binary and ~/.gemini config grants.
+if [[ $profile == antigravity ]]; then
+  host_profile=""
+  profile_arg=pi-agent-antigravity
+else
+  profile_arg="nolabs-ai/$profile"
+fi
 # Claude's own Bash sandbox cannot run inside nono (nono blocks the netlink socket its bwrap needs), so nono
 # is Claude's only sandbox here: bind the root-owned sandbox-off settings over the real ones for this session,
 # and add the website allowlist (pi-agent-claude). Both come from generate.py; installed by regen-agent-host.sh.
@@ -259,13 +288,19 @@ done < <(find "$workspace" \( -name .git -o -name node_modules \) -prune -o \
 for mask_file in "${mask_files[@]}"; do outer+=(--ro-bind /dev/null "$mask_file"); done
 outer+=(--)
 for name in "${extra_names[@]}"; do names+=",$name"; done
-cmd=("$HOME/.local/bin/agent-env" --scope "$project" "$config" "$names" --
-  "${outer[@]}" "$HOME/.local/bin/nono" run --profile "nolabs-ai/$profile" --extends "$host_profile"
-  --workdir "$workspace" --allow-cwd "${permissions[@]}" -- "$binary" "${native[@]}" "$@")
+env_args=()
+# The marker tells the Claude model-routing hooks that this is a Magpie gateway session (cc in the sandbox).
+if [[ $profile == claude && $auth == gateway ]]; then env_args=(--gateway); fi
+env_args=(--harness "$profile" "${env_args[@]}")
+nono_args=(run --profile "$profile_arg")
+if [[ -n $host_profile ]]; then nono_args+=(--extends "$host_profile"); fi
+nono_args+=(--workdir "$workspace" --allow-cwd "${permissions[@]}" -- "$binary" "${native[@]}" "$@")
+cmd=("$HOME/.local/bin/agent-env" "${env_args[@]}" --scope "$project" "$config" "$names" --
+  "${outer[@]}" "$HOME/.local/bin/nono" "${nono_args[@]}")
 if [[ -n $dry_run ]]; then
   # Print the final argv, one argument per line; skip profile validation and exec.
   printf '%s\n' "${cmd[@]}"
   exit 0
 fi
-"$HOME/.local/bin/nono" profile validate "nolabs-ai/$profile" >/dev/null
+"$HOME/.local/bin/nono" profile validate "$profile_arg" >/dev/null
 exec "${cmd[@]}"

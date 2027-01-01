@@ -110,8 +110,10 @@ import sys
 from datetime import datetime, timezone
 
 SCHEMA_VERSION = 1
-KIMI_MODEL = "magpie/pi/ollama-cloud/kimi-k3.1-pro"
-KIMI_MODEL_LOCAL = "pi/ollama-cloud/kimi-k3.1-pro"
+KIMI_MODEL = "magpie/ollama-cloud/kimi-k3.1-pro"
+# Local gateway form: Claude Code's cc adapter drops the magpie/ provider prefix for the Magpie gateway.
+KIMI_MODEL_LOCAL = "ollama-cloud/kimi-k3.1-pro"
+KIMI_MODEL_LOCALS = (KIMI_MODEL, KIMI_MODEL_LOCAL)
 KIMI_EFFORT = "medium"
 MODES = ("design-advice", "decomposition", "review")
 INVOCATIONS = ("manual", "automatic")
@@ -531,7 +533,7 @@ def cmd_complete(args):
         raise GateError("result-unreadable: %s (%s)" % (result_path, type(exc).__name__))
     if args.result_sha256 is not None and args.result_sha256.strip().lower() != digest:
         raise GateError("result-hash-mismatch: the supplied sha256 does not match the file")
-    for value, expected, name in ((args.resolved_model, (KIMI_MODEL, KIMI_MODEL_LOCAL), "resolved-model"),
+    for value, expected, name in ((args.resolved_model, KIMI_MODEL_LOCALS, "resolved-model"),
                                   (args.resolved_effort, (KIMI_EFFORT,), "resolved-effort")):
         if value is not None and str(value).strip() not in expected:
             raise GateError("%s-mismatch: %s is not the requested Kimi %s; a fallback is never recorded"
@@ -677,16 +679,19 @@ def effort_level(value):
 
 def redirect(host, label, gate_id="<id>"):
     """The visible-launcher and gate commands for a managed host, from the frozen launcher contract."""
+    sandboxed = os.environ.get("AGENT_SANDBOX") == "nono"
+    claude_worker = ("agent-launch --subagent -g claude -- " if sandboxed
+                     else "agent-env --gateway claude ")
     launch, claim_arg, read = {
-        "herdr-app": ("hc run --bg --name %s --cwd <dir> agent-launch --subagent claude -- "
-                      "--agent kimi-advisor --model %s" % (label, KIMI_MODEL_LOCAL),
+        "herdr-app": ("hc run --bg --name %s --cwd <dir> %s--agent kimi-advisor --model %s"
+                      % (label, claude_worker, KIMI_MODEL_LOCAL),
                       "--child-id <child>", "hc wait <child> and `hc read --lines 80 <child>`"),
         "herdr": ("herdr agent start %s --kind claude --pane <pane> -- --agent kimi-advisor --model %s"
                   % (label, KIMI_MODEL_LOCAL), "--child-id <%s>" % label,
                   "`herdr agent prompt %s '<task>'`, then `herdr agent wait %s` or `herdr pane read <pane>`"
                   % (label, label)),
-        "rex": ("rex run -c <dir> --label %s --focus=false --json -- agent-launch --subagent claude -- "
-                "--agent kimi-advisor --model %s; keep the printed .block_ids[0]" % (label, KIMI_MODEL_LOCAL),
+        "rex": ("rex run -c <dir> --label %s --focus=false --json -- %s--agent kimi-advisor --model %s; "
+                "keep the printed .block_ids[0]" % (label, claude_worker, KIMI_MODEL_LOCAL),
                 "--block-id <block>", "`rex capture -b <block> --trim` or `rex wait <block> --for 30s --json`"),
     }[host]
     return (
@@ -790,7 +795,7 @@ def hook_pre_tool_use(payload, args):
             % (tool, command, host, unsettled_what(host)))
     model = field(tool_input, "model", "model_id")
     effort = effort_level(field(tool_input, "effort", "effort_level", "reasoning_effort"))
-    if (model is not None and str(model).strip() not in (KIMI_MODEL, KIMI_MODEL_LOCAL)) or (
+    if (model is not None and str(model).strip() not in KIMI_MODEL_LOCALS) or (
             effort is not None and effort != KIMI_EFFORT):
         audit("PreToolUse", tool=tool, command=command, host=host, decision="deny")
         return deny("The %s call for %s overrides the pinned Kimi binding. The Kimi advisor runs only "
@@ -837,7 +842,7 @@ def kimi_id(value):
     """True when a tool response field names the approved Kimi model (local or registry form)."""
     if isinstance(value, dict):
         value = field(value, "id", "model", "name")
-    return isinstance(value, str) and value.strip() in (KIMI_MODEL, KIMI_MODEL_LOCAL)
+    return isinstance(value, str) and value.strip() in KIMI_MODEL_LOCALS
 
 
 def verified_model(tool_response):

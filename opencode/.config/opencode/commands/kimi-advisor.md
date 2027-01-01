@@ -1,7 +1,7 @@
 ---
 description: Ask the pinned read-only Kimi K3.1 Pro medium advisor for design advice or a complex/repeated-failure review (explicit gate)
 agent: kimi-advisor
-model: magpie/pi/ollama-cloud/kimi-k3.1-pro#medium
+model: magpie/ollama-cloud/kimi-k3.1-pro#medium
 subagent: true
 ---
 

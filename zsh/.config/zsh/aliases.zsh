@@ -163,7 +163,8 @@ else
   alias oc='agent-env opencode --auto'
   alias opencode='agent-env opencode'
   alias claude='agent-env claude'
-  alias cc='agent-env claude'
+  # cc: the same Claude Code with the Magpie gateway and the model routing policy (gateway-settings.json).
+  alias cc='agent-env --gateway claude --settings "$HOME/.claude/gateway-settings.json"'
   alias omp='agent-env omp --approval-mode=yolo'
   alias codex='agent-env codex'
 fi
