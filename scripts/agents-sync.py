@@ -314,7 +314,7 @@ def link_target(manifest, dry, harness, tdir, src_dir, names):
 
 MCP_START = "# >>> agents-sync managed MCP (do not edit)"
 MCP_END = "# <<< agents-sync managed MCP"
-MCP_HARNESSES = ("claude", "codex", "cursor", "omp", "opencode", "hermes")
+MCP_HARNESSES = ("claude", "codex", "omp", "opencode", "hermes")
 SCHEMA = "https://opencode.ai/config.json"
 CODEX_TABLE = re.compile(
     r'^\s*\[\s*mcp_servers\s*\.\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*(?:\]|\.)', re.M)
@@ -401,7 +401,6 @@ def mcp_present():
     local = [os.path.join(".local", "bin")]
     return {"claude": shutil.which("claude") is not None,
             "codex": cli_or_dir(["codex"], local, [".codex"]),
-            "cursor": cli_or_dir(["cursor-agent", "cursor"], local, [".cursor"]),
             "omp": cli_or_dir(["omp"], local, [".omp"]),
             "opencode": cli_or_dir(["opencode"], [os.path.join(".opencode", "bin")] + local,
                                    [".config", "opencode"]),
@@ -431,10 +430,6 @@ def render_json(harness, e):
         if "headers" in e and e.get("auth") != "oauth":
             out["oauth"] = False  # header credential only: skip v2's default OAuth discovery
         return out
-    if harness == "cursor":
-        if cmd:
-            return {"command": cmd, "args": args}
-        return dict({"url": e["url"]}, **env_headers(e, "${env:%s}"))
     if cmd:  # claude, omp
         return {"type": "stdio", "command": cmd, "args": args}
     return dict({"type": "http", "url": e["url"]}, **env_headers(e, "${%s}"))
@@ -460,7 +455,6 @@ def load_servers(harness):
     """(path, document, legacy, servers) of a JSON-config harness; missing file = empty."""
     h = home()
     path = {"claude": claude_config(),
-            "cursor": os.path.join(h, ".cursor", "mcp.json"),
             "omp": os.path.join(h, ".omp", "agent", "mcp.json"),
             "opencode": os.path.join(h, ".config", "opencode", "opencode.json")}[harness]
     if harness == "claude" and path.endswith(".config.json"):
@@ -716,7 +710,6 @@ PROJECT_FILE = os.path.join(".agents", "project.json")
 PROJECTS_ROOT = "REPOS"  # opted-in repos are found one level below ~/REPOS
 # (harnesses that read the file, file in the repo, servers key, renderer)
 PROJECT_JSON = ((("claude", "omp"), ".mcp.json", "mcpServers", "claude"),
-                (("cursor",), os.path.join(".cursor", "mcp.json"), "mcpServers", "cursor"),
                 (("opencode",), "opencode.json", "mcp", "opencode"))
 PROJECT_CODEX = os.path.join(".codex", "config.toml")
 

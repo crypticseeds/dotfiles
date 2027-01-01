@@ -8,7 +8,7 @@ fail=0
 # 1. Every harness's global instructions must resolve to the canonical file
 want="$repo/agents/.agents/AGENTS.md"
 for f in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" \
-         "$HOME/.cursor/AGENTS.md" "$HOME/.config/opencode/AGENTS.md" \
+         "$HOME/.config/opencode/AGENTS.md" \
          "$HOME/.pi/agent/AGENTS.md"; do
   got=$(readlink -f "$f" 2>/dev/null || true)
   if [ "$got" = "$want" ]; then echo "OK    $f"; else echo "FAIL  $f -> ${got:-missing}"; fail=1; fi

@@ -50,7 +50,6 @@ installer. Restore hint in the last column.
 | Claude Code (`claude`) + Claude desktop app | curl -> `~/.local/bin`; app manual (brew* `claude`) | `packages/harnesses.sh` |
 | Codex CLI (`@openai/codex`) + Codex desktop app | npm; app manual (brew* `codex`) | |
 | Gemini CLI (`@google/gemini-cli`) | npm | |
-| cursor-agent | curl -> `~/.local/bin` | `packages/harnesses.sh` |
 | Antigravity (Google IDE) | manual (brew* `antigravity`) | |
 | Amazon Q, Kiro CLI | brew | `cask amazon-q`, `cask kiro-cli` |
 | CodeRabbit CLI | brew | `cask coderabbit` |
