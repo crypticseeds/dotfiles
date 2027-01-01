@@ -23,11 +23,11 @@ Approved models and efforts come from `agents/.agents/model-routing/models.json`
 
 | Agent | Model (`provider/model#variant`) | Use |
 |---|---|---|
-| `worker-deepseek` | `magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high` | Default standard work: clear spec features, refactors, known-repro bugs, tests, routine CI |
-| `worker-glm` | `magpie/pi/ollama-cloud/glm-5.4#medium` | Complex implementation: ambiguous or cross-cutting work, debugging with no known cause, multi-module changes, design calls inside a brief |
-| `worker-inkling` | `magpie/pi/ollama-cloud/inkling-2-small#medium` | Explicit visual/UI implementation only; never routine work |
-| `reviewer-glm` / `code-reviewer` | `magpie/pi/ollama-cloud/glm-5.4#medium` | Read-only cross-family review of DeepSeek routine or Inkling visual work. No shell, no edits, no subagents |
-| `kimi-advisor` | `magpie/pi/ollama-cloud/kimi-k3.1-pro#medium` | Gated read-only design advisor/decomposer/complex or repeated-failure reviewer only via `/kimi-advisor`/`/kimi-decompose` or registered triggers |
+| `worker-deepseek` | `magpie/ollama-cloud/deepseek-v4.1-flash:1214#high` | Default standard work: clear spec features, refactors, known-repro bugs, tests, routine CI |
+| `worker-glm` | `magpie/ollama-cloud/glm-5.4#medium` | Complex implementation: ambiguous or cross-cutting work, debugging with no known cause, multi-module changes, design calls inside a brief |
+| `worker-inkling` | `magpie/ollama-cloud/inkling-2-small#medium` | Explicit visual/UI implementation only; never routine work |
+| `reviewer-glm` / `code-reviewer` | `magpie/ollama-cloud/glm-5.4#medium` | Read-only cross-family review of DeepSeek routine or Inkling visual work. No shell, no edits, no subagents |
+| `kimi-advisor` | `magpie/ollama-cloud/kimi-k3.1-pro#medium` | Gated read-only design advisor/decomposer/complex or repeated-failure reviewer only via `/kimi-advisor`/`/kimi-decompose` or registered triggers |
 
 - The agent file sets model, effort and permissions. `opencode api get /api/model` lists each model's `variants` (large output; `opencode models` lists IDs without variants). Do not override a worker to another model family or unapproved effort; unknown agent, model or variant exits 1 with `Error: Agent not found` / `Variant unavailable` on stderr.
 - `opencode api get /api/agent` lists every agent, including the older `fixer`, `builder-*`, `code-reviewer` and the V2 agents above.
@@ -36,10 +36,10 @@ Approved models and efforts come from `agents/.agents/model-routing/models.json`
 
 ## Kimi gates and preflights
 
-`/kimi-advisor` and `/kimi-decompose` are deterministic commands bound to the read-only `kimi-advisor` agent with model `magpie/pi/ollama-cloud/kimi-k3.1-pro#medium` and `subagent: true`. Their shell preflight is `python3 "$HOME/.config/opencode/scripts/kimi-gate-preflight.py" --mode design-advice|decomposition` (source `opencode/.config/opencode/scripts/kimi-gate-preflight.py`). OpenCode evaluates that shell block before creating the command child session, so a non-zero exit aborts the command and no hidden native Kimi subagent is created.
+`/kimi-advisor` and `/kimi-decompose` are deterministic commands bound to the read-only `kimi-advisor` agent with model `magpie/ollama-cloud/kimi-k3.1-pro#medium` and `subagent: true`. Their shell preflight is `python3 "$HOME/.config/opencode/scripts/kimi-gate-preflight.py" --mode design-advice|decomposition` (source `opencode/.config/opencode/scripts/kimi-gate-preflight.py`). OpenCode evaluates that shell block before creating the command child session, so a non-zero exit aborts the command and no hidden native Kimi subagent is created.
 
 - **Standalone `none`:** the preflight creates the required manual gate record through the shared helper `~/.agents/skills/kimi-advisor/scripts/advisor_gate.py` in `~/.local/state/opencode/advisor-gates` (or `ADVISOR_GATE_DIR`/`XDG_STATE_HOME` override), exits 0 and allows the pinned read-only Kimi child. Missing helper fails visibly; no ungated run.
-- **Managed `herdr-app` / `herdr` / `rex` (verified or heuristic):** the preflight creates the gate when possible, prints the exact visible launcher route (for `herdr-app`: `hc run --bg --name kimi-advisor --cwd <dir> agent-launch --subagent opencode -- run --session ... --agent kimi-advisor --model magpie/pi/ollama-cloud/kimi-k3.1-pro#medium ...`; `herdr` uses `herdr pane run`; `rex` uses `rex run ... --focus=false --json -- ...`) plus the gate ID, gate dir and `claim` command, then exits non-zero. Launch Kimi through that visible route, keep the child/block ID, and claim/complete the gate; never bypass the T4 plugin.
+- **Managed `herdr-app` / `herdr` / `rex` (verified or heuristic):** the preflight creates the gate when possible, prints the exact visible launcher route (for `herdr-app`: `hc run --bg --name kimi-advisor --cwd <dir> agent-launch --subagent opencode -- run --session ... --agent kimi-advisor --model magpie/ollama-cloud/kimi-k3.1-pro#medium ...` when this session is nono-sandboxed, otherwise `... -- agent-env opencode run --session ... --agent kimi-advisor --model ...`; `herdr` uses `herdr pane run`; `rex` uses `rex run ... --focus=false --json -- ...`) plus the gate ID, gate dir and `claim` command, then exits non-zero. Launch Kimi through that visible route, keep the child/block ID, and claim/complete the gate; never bypass the T4 plugin.
 - **`ambiguous` / `unverified` / detection failure:** the preflight records the gate when possible and exits non-zero with `agent-mux --json` host-repair instructions; never fall back to a native child.
 - Kimi is triggered only by the eight registry triggers: new architecture/schema/API/data model, security/auth/data sensitivity, cross-cutting multi-module changes, ambiguity/high rollback cost, two failed implementation/CI/review cycles, four or more dependent tasks, migrations/ordering/parallelism, or an explicit user request. Kimi gets one advice round or one decomposition revision per request, is read-only with no shell, edits, web or subagents, returns advice only; the DeepSeek parent verifies and decides and the owner confirms product ambiguity. Gate records hold identifiers and metadata only, never raw prompts, diffs, file contents or secrets. The full contract is `agents/.agents/model-routing/advisor-contract.md`.
 
@@ -73,11 +73,11 @@ Use `--agent worker-glm` for a complex implementation and `--agent worker-inklin
 **Other directory (herdr worktree):** `opencode run` has no directory flag and Claude cannot `cd x && ...`. Create the session with its location first. A session keeps its directory whatever the caller's cwd:
 
 ```bash
-opencode api post /api/session -d '{"id":"ses_redress_dev123","title":"DEV-123 impl","agent":"worker-deepseek","model":{"providerID":"magpie","id":"pi/ollama-cloud/deepseek-v4.1-flash:1214","variant":"high"},"location":{"directory":"/home/ai/.herdr/worktrees/redress/dev-123"}}'
+opencode api post /api/session -d '{"id":"ses_redress_dev123","title":"DEV-123 impl","agent":"worker-deepseek","model":{"providerID":"magpie","id":"ollama-cloud/deepseek-v4.1-flash:1214","variant":"high"},"location":{"directory":"/home/ai/.herdr/worktrees/redress/dev-123"}}'
 opencode run --session ses_redress_dev123 --auto --file /home/ai/.herdr/worktrees/redress/dev-123/.agent/briefs/dev-123.md "Execute the attached brief."
 ```
 
-For a complex implementation replace the agent with `worker-glm` and the model with `pi/ollama-cloud/glm-5.4` / `medium`; for explicit visual/UI work use `worker-inkling` and `pi/ollama-cloud/inkling-2-small` / `medium`.
+For a complex implementation replace the agent with `worker-glm` and the model with `ollama-cloud/glm-5.4` / `medium`; for explicit visual/UI work use `worker-inkling` and `ollama-cloud/inkling-2-small` / `medium`.
 
 **`--auto` or not:**
 

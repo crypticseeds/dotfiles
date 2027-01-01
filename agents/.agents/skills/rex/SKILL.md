@@ -40,11 +40,15 @@ Labels and ID suffixes may be ambiguous; use the full block ID returned by a pri
 ```sh
 rex run -c <dir> --label <slug> --focus=false --json -- \
   agent-launch --subagent <harness> -- <native args with an explicit model and effort>
+# use agent-launch --subagent only when this session is nono-sandboxed (AGENT_SANDBOX=nono);
+# otherwise launch without nono:
+rex run -c <dir> --label <slug> --focus=false --json -- \
+  agent-env <harness> <native args with an explicit model and effort>
 ```
 
 This opens a visible new window/tab and prints JSON with `.block_ids[0]` (the worker's full block ID) and `.window_id`; keep the block ID. An interactive worker gets **no `--wait`** (do not pass `--wait` for an interactive agent). Read it with `rex capture -b <block> --trim`; talk to it with `rex send -b <block> "<text>"` and `rex send-key -b <block> enter`. To place a block beside an anchor only when the layout needs it, use `rex run --split <direction> -b <anchor-block> ...`; a named visible tab is `rex window new <name> -c <dir> --json -- <command...>`.
 
-Use `--keep-open` for finite visible jobs whose output the user should be able to read after exit (the frozen launcher contract uses it for jobs and finite advisor/review runs); do not pass `--wait` for an interactive worker. Always pin the approved model and effort in the native args; never rely on inheritance, never use proprietary runtime models or `low`/`xhigh`/`max`/`auto`, and never silently fall back. If the pinned model, effort or host is unavailable, report the failure and stop. Workers get `agent-launch --subagent` nono/Git protections; leave commits, pushes and merges to the parent/operator unless the brief explicitly authorizes a branch commit. On `agents-pi`, agent workers may instead use the standalone `agent-delegate` queue (called from Herdr Core; see `pi-box-delegation`), but not from an unconfirmed Rex host.
+Use `--keep-open` for finite visible jobs whose output the user should be able to read after exit (the frozen launcher contract uses it for jobs and finite advisor/review runs); do not pass `--wait` for an interactive worker. For direct launches, always pin the approved model and effort in the native args; never use proprietary runtime models or `low`/`xhigh`/`max`/`auto`, and never silently fall back (`agent-delegate` inherits the parent policy unless overridden). If the pinned model, effort or host is unavailable, report the failure and stop. When this session is nono-sandboxed (`AGENT_SANDBOX=nono`), workers get `agent-launch --subagent` nono/Git protections; a non-sandboxed session launches workers without nono via `agent-env`. Leave commits, pushes and merges to the parent/operator unless the brief explicitly authorizes a branch commit. On `agents-pi`, agent workers may instead use the standalone `agent-delegate` queue (called from Herdr Core; see `pi-box-delegation`), but not from an unconfirmed Rex host.
 
 ### Jobs and waiting
 
