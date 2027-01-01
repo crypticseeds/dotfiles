@@ -1,17 +1,17 @@
 {
-  "model": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214",
+  "model": "magpie/ollama-cloud/deepseek-v4.1-flash:1214",
   "instructions": [
     "~/.config/opencode/instructions/model-routing.md"
   ],
   "agents": {
     "build": {
-      "model": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high"
+      "model": "magpie/ollama-cloud/deepseek-v4.1-flash:1214#high"
     },
     "plan": {
-      "model": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high"
+      "model": "magpie/ollama-cloud/deepseek-v4.1-flash:1214#high"
     },
     "implementer": {
-      "model": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high"
+      "model": "magpie/ollama-cloud/deepseek-v4.1-flash:1214#high"
     }
   },
   "providers": {
@@ -20,7 +20,7 @@
         "supportsPromptCacheKey": true
       },
       "models": {
-        "pi/ollama-cloud/minimax-m3": {
+        "ollama-cloud/minimax-m3": {
           "capabilities": {
             "input": [
               "text",
@@ -61,7 +61,7 @@
             }
           ]
         },
-        "pi/ollama-cloud/glm-5.4": {
+        "ollama-cloud/glm-5.4": {
           "capabilities": {
             "input": [
               "text",
@@ -102,7 +102,7 @@
             }
           ]
         },
-        "pi/ollama-cloud/ergo": {
+        "ollama-cloud/ergo": {
           "capabilities": {
             "input": [
               "text",
@@ -143,7 +143,7 @@
             }
           ]
         },
-        "pi/ollama-cloud/kimi-k3.1-pro": {
+        "ollama-cloud/kimi-k3.1-pro": {
           "capabilities": {
             "input": [
               "text",
@@ -178,7 +178,7 @@
             }
           ]
         },
-        "pi/ollama-cloud/mimo-v2.6-pro": {
+        "ollama-cloud/mimo-v2.6-pro": {
           "capabilities": {
             "input": [
               "text",
@@ -206,7 +206,7 @@
           "name": "MiMo-V2.6-Pro · Ollama Cloud · Remote magpie",
           "variants": []
         },
-        "pi/ollama-cloud/inkling-2-small": {
+        "ollama-cloud/inkling-2-small": {
           "capabilities": {
             "input": [
               "text",
@@ -241,7 +241,7 @@
             }
           ]
         },
-        "pi/ollama-cloud/deepseek-v4.1-flash:1214": {
+        "ollama-cloud/deepseek-v4.1-flash:1214": {
           "capabilities": {
             "input": [
               "text",

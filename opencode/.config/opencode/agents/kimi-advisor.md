@@ -1,7 +1,7 @@
 ---
 description: Kimi K3.1 Pro medium read-only advisor, decomposer and complex/repeated-failure reviewer. Use only for an explicit user request or a registered Kimi trigger under the shared routing policy; never auto-invoke for routine work.
 mode: subagent
-model: magpie/pi/ollama-cloud/kimi-k3.1-pro#medium
+model: magpie/ollama-cloud/kimi-k3.1-pro#medium
 permissions:
   - { action: "*", resource: "?*", effect: deny }
   - { action: read, resource: "*", effect: allow }

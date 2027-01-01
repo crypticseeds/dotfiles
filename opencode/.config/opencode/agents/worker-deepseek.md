@@ -1,7 +1,7 @@
 ---
 description: Standard implementation worker (DeepSeek V4.1 Flash 1214, high effort). Executes an orchestrator brief with a clear spec - features, refactors, bug fixes with a known reproduction, tests.
 mode: all
-model: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high
+model: magpie/ollama-cloud/deepseek-v4.1-flash:1214#high
 permissions:
   - { action: shell, resource: "git push *", effect: deny }
   - { action: shell, resource: "git -C * push *", effect: deny }

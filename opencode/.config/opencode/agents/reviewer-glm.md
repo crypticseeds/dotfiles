@@ -1,7 +1,7 @@
 ---
 description: Read-only reviewer (GLM-5.4, medium effort). Reviews a worker's diff against its brief and acceptance criteria and returns a severity-ranked report with a verdict. Cannot edit files, run commands or load subagents.
 mode: all
-model: magpie/pi/ollama-cloud/glm-5.4#medium
+model: magpie/ollama-cloud/glm-5.4#medium
 permissions:
   - { action: "*", resource: "?*", effect: deny }
   - { action: read, resource: "*", effect: allow }

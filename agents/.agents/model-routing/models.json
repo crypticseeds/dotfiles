@@ -15,7 +15,7 @@
     "catalog_policy": "Other user-supplied open-weight catalog entries are data only. No role routes to a model until it is explicitly added to this registry with an approved role and effort.",
     "deprecated_models": [
       {
-        "id": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1017",
+        "id": "magpie/ollama-cloud/deepseek-v4.1-flash:1017",
         "status": "deprecated-removed-from-active-policy",
         "replacement": "deepseek-1214"
       }
@@ -23,7 +23,7 @@
   },
   "models": {
     "deepseek-1214": {
-      "id": "magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214",
+      "id": "magpie/ollama-cloud/deepseek-v4.1-flash:1214",
       "display_name": "DeepSeek V4.1 Flash 1214",
       "family": "deepseek",
       "effort": "high",
@@ -44,7 +44,7 @@
       "reviewer_for": []
     },
     "glm-5.4": {
-      "id": "magpie/pi/ollama-cloud/glm-5.4",
+      "id": "magpie/ollama-cloud/glm-5.4",
       "display_name": "GLM-5.4",
       "family": "glm",
       "effort": "medium",
@@ -62,7 +62,7 @@
       ]
     },
     "inkling-2-small": {
-      "id": "magpie/pi/ollama-cloud/inkling-2-small",
+      "id": "magpie/ollama-cloud/inkling-2-small",
       "display_name": "Inkling 2 Small",
       "family": "inkling",
       "effort": "medium",
@@ -74,7 +74,7 @@
       "reviewer_for": []
     },
     "kimi-k3.1-pro": {
-      "id": "magpie/pi/ollama-cloud/kimi-k3.1-pro",
+      "id": "magpie/ollama-cloud/kimi-k3.1-pro",
       "display_name": "Kimi K3.1 Pro",
       "family": "kimi",
       "effort": "medium",

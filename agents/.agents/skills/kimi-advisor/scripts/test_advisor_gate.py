@@ -19,8 +19,8 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "advisor_gate.py")
 REGISTRY = os.path.normpath(os.path.join(HERE, "..", "..", "..", "model-routing", "models.json"))
-KIMI_LOCAL = "pi/ollama-cloud/kimi-k3.1-pro"
-KIMI = "magpie/pi/ollama-cloud/kimi-k3.1-pro"
+KIMI_LOCAL = "ollama-cloud/kimi-k3.1-pro"
+KIMI = "magpie/ollama-cloud/kimi-k3.1-pro"
 PROMPT_MARKER = "PROMPT-MARKER-do-not-store z1Z9secret-value"
 REQUIRED_FIELDS = {
     "schema_version", "gate_id", "session_id", "prompt_id", "task_id", "mode", "invocation",
@@ -48,7 +48,7 @@ def run(*args, stdin=None, env=None, cwd=None):
 def run_raw(*args, stdin=None, env=None, cwd=None):
     """Runs the helper and returns (code, parsed stdout JSON or None, stderr, raw stdout)."""
     environment = {k: v for k, v in os.environ.items() if k not in ("ADVISOR_GATE_DIR", "ADVISOR_MODELS_PATH",
-                                                                      "AGENT_MUX", "XDG_RUNTIME_DIR")}
+                                                                      "AGENT_MUX", "XDG_RUNTIME_DIR", "AGENT_SANDBOX")}
     environment.update(env or {})
     result = subprocess.run([sys.executable, SCRIPT, *args], input=stdin, capture_output=True, text=True,
                            env=environment, cwd=cwd)
@@ -407,7 +407,7 @@ class CompleteFailWaiveTest(GateCase):
         self.assertIn("result-hash-mismatch", self.complete(bad, path, "--result-sha256", "0" * 64)[1]["error"])
         self.assertEqual(self.read_record(bad)["state"], "required")
         for extra in (("--resolved-model", "sonnet"), ("--resolved-model", KIMI_LOCAL.replace("kimi", "glm")),
-                       ("--resolved-model", "pi/ollama-cloud/glm-5.4"), ("--resolved-effort", "high"),
+                       ("--resolved-model", "ollama-cloud/glm-5.4"), ("--resolved-effort", "high"),
                        ("--resolved-effort", "low")):
             code, out, _ = self.complete(bad, path, *extra)
             self.assertEqual((code, out["ok"]), (2, False), extra)
@@ -632,12 +632,12 @@ class HookTest(GateCase):
         self.assert_allow(self.expansion("none", command_name="kimi-advisor"))
         self.assertEqual(self.session_gates("hook-session")[0]["host"], "none")
         launches = {
-            "herdr-app": "hc run --bg --name kimi-advisor --cwd <dir> agent-launch --subagent claude -- "
+            "herdr-app": "hc run --bg --name kimi-advisor --cwd <dir> agent-env --gateway claude "
                          "--agent kimi-advisor --model %s" % KIMI_LOCAL,
             "herdr": "herdr agent start kimi-advisor --kind claude --pane <pane> -- --agent kimi-advisor "
                      "--model %s" % KIMI_LOCAL,
-            "rex": "rex run -c <dir> --label kimi-advisor --focus=false --json -- agent-launch "
-                   "--subagent claude -- --agent kimi-advisor --model %s" % KIMI_LOCAL,
+            "rex": "rex run -c <dir> --label kimi-advisor --focus=false --json -- agent-env --gateway claude "
+                   "--agent kimi-advisor --model %s" % KIMI_LOCAL,
         }
         for host, launch in launches.items():
             session = "expansion-" + host
@@ -736,12 +736,26 @@ class HookTest(GateCase):
         self.assertIn("advisor_gate.py hook UserPromptExpansion", err)
         self.assertEqual(self.session_gates(), [])
 
+    def test_managed_host_launch_follows_parent_sandbox(self):
+        templates = {
+            "herdr-app": "hc run --bg --name kimi-advisor --cwd <dir> agent-launch --subagent -g claude -- "
+                         "--agent kimi-advisor --model %s" % KIMI_LOCAL,
+            "rex": "rex run -c <dir> --label kimi-advisor --focus=false --json -- agent-launch "
+                   "--subagent -g claude -- --agent kimi-advisor --model %s" % KIMI_LOCAL,
+        }
+        for host, launch in templates.items():
+            out = hook("PreToolUse", self.payload(tool_name="Skill", tool_input={"skill": "kimi-advisor"}),
+                       {**self.hook_env(host), "AGENT_SANDBOX": "nono"})
+            self.assertEqual(out[0], 0)
+            self.assert_deny(out[1], "PreToolUse", launch,
+                             "advisor_gate.py claim --gate-id <id> --host %s" % host)
+
     def test_pre_tool_use_managed_hosts_deny_with_redirect(self):
         templates = {
-            "herdr-app": "hc run --bg --name {label} --cwd <dir> agent-launch --subagent claude -- "
+            "herdr-app": "hc run --bg --name {label} --cwd <dir> agent-env --gateway claude "
                          "--agent kimi-advisor --model %s" % KIMI_LOCAL,
-            "rex": "rex run -c <dir> --label {label} --focus=false --json -- agent-launch "
-                   "--subagent claude -- --agent kimi-advisor --model %s" % KIMI_LOCAL,
+            "rex": "rex run -c <dir> --label {label} --focus=false --json -- agent-env --gateway claude "
+                   "--agent kimi-advisor --model %s" % KIMI_LOCAL,
             "herdr": "herdr agent start {label} --kind claude --pane <pane> -- --agent kimi-advisor "
                      "--model %s" % KIMI_LOCAL,
         }
@@ -782,7 +796,7 @@ class HookTest(GateCase):
                                    tool_input=tool_input, effort={"level": "high"})
             self.assert_allow(self.decision("PreToolUse", payload, "none"))
         for tool_input in ({"subagent_type": "kimi-advisor", "model": "sonnet"},
-                           {"subagent_type": "kimi-advisor", "model": "pi/ollama-cloud/glm-5.4"},
+                           {"subagent_type": "kimi-advisor", "model": "ollama-cloud/glm-5.4"},
                            {"subagent_type": "kimi-advisor", "effort": "high"},
                            {"subagent_type": "kimi-advisor", "effort": {"level": "xhigh"}},
                            {"skill": "kimi-advisor", "model": "opus"}):
@@ -807,9 +821,9 @@ class HookTest(GateCase):
         allowed = (
             {"to_model": KIMI_LOCAL, "source": "command"},
             {"to_model": KIMI, "source": "/model"},
-            {"to_model": "pi/ollama-cloud/deepseek-v4.1-flash:1214"},
-            {"to_model": "pi/ollama-cloud/glm-5.4", "effort": "high"},
-            {"to_model": "pi/ollama-cloud/inkling-2-small", "effort": {"level": "high"}},
+            {"to_model": "ollama-cloud/deepseek-v4.1-flash:1214"},
+            {"to_model": "ollama-cloud/glm-5.4", "effort": "high"},
+            {"to_model": "ollama-cloud/inkling-2-small", "effort": {"level": "high"}},
             {"from_model": "a", "requested_model": "opus"},
             {"to_model": {"id": KIMI_LOCAL}},
         )
@@ -817,8 +831,8 @@ class HookTest(GateCase):
             self.assert_allow(self.decision("PreModelSwitch", fields, "none"))
         refused = (
             ({"to_model": "sonnet"}, "not in the approved model registry"),
-            ({"to_model": "pi/ollama-cloud/deepseek-v4.1-flash:sunset"}, "not in the approved model registry"),
-            ({"to_model": "magpie/pi/ollama-cloud/unknown"}, "not in the approved model registry"),
+            ({"to_model": "ollama-cloud/deepseek-v4.1-flash:sunset"}, "not in the approved model registry"),
+            ({"to_model": "magpie/ollama-cloud/unknown"}, "not in the approved model registry"),
             ({"to_model": KIMI_LOCAL, "effort": "low"}, "forbidden"),
             ({"effort": "xhigh"}, "forbidden"),
             ({"to_model": KIMI_LOCAL, "effort": {"level": "max"}}, "forbidden"),
@@ -873,11 +887,11 @@ class HookTest(GateCase):
             ("code-reviewer", {"subagent_type": "code-reviewer"}, {"agent_id": "a1"}, "required", None),
             ("other-skill", {"skill": "deep-research"}, {"agent_id": "a1"}, "required", None),
             ("resolved-mismatch", {"subagent_type": "kimi-advisor"},
-             {"agent_id": "a1", "resolvedModel": "pi/ollama-cloud/glm-5.4"}, "required", None),
+             {"agent_id": "a1", "resolvedModel": "ollama-cloud/glm-5.4"}, "required", None),
             ("resolved-alias", {"subagent_type": "kimi-advisor"}, {"agent_id": "a1", "resolvedModel": "sonnet"},
              "required", None),
             ("used-mismatch", {"subagent_type": "kimi-advisor"},
-             {"agent_id": "a1", "modelsUsed": [KIMI_LOCAL, "pi/ollama-cloud/glm-5.4"]}, "required", None),
+             {"agent_id": "a1", "modelsUsed": [KIMI_LOCAL, "ollama-cloud/glm-5.4"]}, "required", None),
             ("used-single", {"subagent_type": "kimi-advisor"}, {"agent_id": "a1", "modelsUsed": "opus"},
              "required", None),
             ("used-mismatch-without-child", {"subagent_type": "kimi-advisor"}, {"modelsUsed": ["sonnet"]},

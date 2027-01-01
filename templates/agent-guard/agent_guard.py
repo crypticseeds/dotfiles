@@ -1227,6 +1227,8 @@ def selftest():
     """A representative subset of generate.py's guard samples, run against a temp repo and the loaded policy
     (with the repo root, credits date and hooksPath allowlist replaced by test values)."""
     load_policy()
+    # Exercise Claude's bwrap behavior even when this test itself runs in a nono job.
+    os.environ.pop("AGENT_SANDBOX", None)
     root = os.path.realpath(tempfile.mkdtemp(prefix="agent-guard-selftest-"))
     # a fake home with a fake secret, so the samples hold on any host (~, $HOME and ${HOME} resolve to it)
     global HOME

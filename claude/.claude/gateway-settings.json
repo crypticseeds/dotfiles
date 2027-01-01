@@ -1,0 +1,34 @@
+{
+  "model": "ollama-cloud/deepseek-v4.1-flash:1214",
+  "effortLevel": "high",
+  "env": {
+    "AGENT_CLAUDE_ROUTING": "magpie",
+    "CLAUDE_CODE_MODEL_CAPABILITIES": "ollama-cloud/deepseek-v4.1-flash:1214=effort,xhigh_effort,max_effort;ollama-cloud/minimax-m3=effort,xhigh_effort,max_effort;ollama-cloud/glm-5.4=effort,xhigh_effort,max_effort;ollama-cloud/ergo=effort,xhigh_effort,max_effort;ollama-cloud/kimi-k3.1-pro=effort,xhigh_effort,max_effort;ollama-cloud/inkling-2-small=effort,xhigh_effort,max_effort",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "ollama-cloud/deepseek-v4.1-flash:1214",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "ollama-cloud/deepseek-v4.1-flash:1214",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "ollama-cloud/glm-5.4",
+    "ANTHROPIC_SMALL_FAST_MODEL": "ollama-cloud/deepseek-v4.1-flash:1214"
+  },
+  "modelSettings": {
+    "ollama-cloud/deepseek-v4.1-flash:1214": { "effortLevel": "high" },
+    "ollama-cloud/glm-5.4": { "effortLevel": "medium" },
+    "ollama-cloud/inkling-2-small": { "effortLevel": "medium" },
+    "ollama-cloud/kimi-k3.1-pro": { "effortLevel": "medium" }
+  },
+  "availableModels": [
+    "ollama-cloud/deepseek-v4.1-flash:1214",
+    "ollama-cloud/glm-5.4",
+    "ollama-cloud/inkling-2-small",
+    "ollama-cloud/kimi-k3.1-pro"
+  ],
+  "enforceAvailableModels": true,
+  "modelPicker": {
+    "replaceBuiltInOptions": true,
+    "options": [
+      { "model": "ollama-cloud/deepseek-v4.1-flash:1214", "label": "DeepSeek V4.1 Flash" },
+      { "model": "ollama-cloud/glm-5.4", "label": "GLM-5.4" },
+      { "model": "ollama-cloud/inkling-2-small", "label": "Inkling 2 Small" },
+      { "model": "ollama-cloud/kimi-k3.1-pro", "label": "Kimi K3.1 Pro" }
+    ]
+  }
+}

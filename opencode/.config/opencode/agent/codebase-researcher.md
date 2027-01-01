@@ -2,7 +2,7 @@
 name: codebase-researcher
 description: Codebase researcher with persistent memory. Finds WHERE code lives and explains HOW it works, returning compressed findings with file:line references. Checks docs/research/ for existing research before exploring and persists medium/very-thorough findings there for future sessions. Use before planning or coding whenever a task needs file discovery, codebase exploration, or understanding of an existing implementation. Invoke with one focused question and a thoroughness level (quick, medium, very thorough).
 mode: subagent
-model: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high
+model: magpie/ollama-cloud/deepseek-v4.1-flash:1214#high
 permissions:
   - { action: "*", resource: "?*", effect: deny }
   - { action: read, resource: "*", effect: allow }

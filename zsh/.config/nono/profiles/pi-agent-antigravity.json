@@ -1,0 +1,17 @@
+{
+  "meta": {
+    "name": "pi-agent-antigravity",
+    "version": "0.1.0",
+    "description": "Antigravity CLI under pi-agent-host: binary and ~/.gemini config/state grants (no nolabs-ai pack exists yet)."
+  },
+  "extends": "pi-agent-host",
+  "filesystem": {
+    "allow": [
+      "~/.gemini/antigravity-cli",
+      "~/.gemini/config"
+    ],
+    "read": [
+      "~/.local/bin/agy"
+    ]
+  }
+}

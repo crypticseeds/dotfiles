@@ -1,7 +1,7 @@
 ---
 description: Explicit visual/UI implementation worker (Inkling 2 Small, medium effort). Use only when the user or brief explicitly assigns visual or UI work to Inkling; never for routine work.
 mode: all
-model: magpie/pi/ollama-cloud/inkling-2-small#medium
+model: magpie/ollama-cloud/inkling-2-small#medium
 permissions:
   - { action: shell, resource: "git push *", effect: deny }
   - { action: shell, resource: "git -C * push *", effect: deny }

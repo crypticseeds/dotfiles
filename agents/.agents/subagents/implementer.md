@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: Software implementation agent for one scoped task with explicit acceptance criteria. Researches unfamiliar code before editing, makes the smallest idiomatic change, verifies against the criteria, self-heals failures up to three attempts, and reports PASS/FAIL per criterion with evidence. Run it in its own herdr pane via `claude --agent implementer` so the user can approve permissions directly. Commits only to its own agent/<slug> worktree branch, never pushes.
-model: pi/ollama-cloud/deepseek-v4.1-flash:1214
+model: sonnet
 effort: high
 ---
 

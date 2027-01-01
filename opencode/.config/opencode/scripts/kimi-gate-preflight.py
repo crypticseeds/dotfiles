@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 AGENT = "kimi-advisor"
-MODEL = "magpie/pi/ollama-cloud/kimi-k3.1-pro#medium"
+MODEL = "magpie/ollama-cloud/kimi-k3.1-pro#medium"
 MANAGED_HOSTS = ("herdr-app", "herdr", "rex")
 VALID_HOSTS = ("none", "herdr-app", "herdr", "rex", "ambiguous", "unverified")
 
@@ -139,11 +139,14 @@ def route_lines(host: str, evidence: str, cwd: str, gate_id, gate_dir: str, help
         "host worker directly, and hidden native Kimi subagents are forbidden on this host.",
         f"Use the pinned agent={AGENT} and model={MODEL} through the visible launcher:",
     ]
+    sandboxed = os.environ.get("AGENT_SANDBOX") == "nono"
+    opencode_worker = (
+        f"agent-launch --subagent opencode -- run --session ses_kimi_advisor --agent {AGENT} --model {MODEL} \"<kimi request>\""
+        if sandboxed
+        else f"agent-env opencode run --session ses_kimi_advisor --agent {AGENT} --model {MODEL} \"<kimi request>\""
+    )
     if host == "herdr-app":
-        lines.append(
-            f"  hc run --bg --name kimi-advisor --cwd {qcwd} agent-launch --subagent opencode -- "
-            f"run --session ses_kimi_advisor --agent {AGENT} --model {MODEL} \"<kimi request>\""
-        )
+        lines.append(f"  hc run --bg --name kimi-advisor --cwd {qcwd} {opencode_worker}")
         lines.append("  hc wait <child>; hc read --lines 80 <child>")
         child_note = "--child-id <hc-child>"
     elif host == "herdr":
@@ -155,8 +158,7 @@ def route_lines(host: str, evidence: str, cwd: str, gate_id, gate_dir: str, help
         child_note = "--child-id <herdr-child>"
     else:
         lines.append(
-            f"  rex run -c {qcwd} --label kimi-advisor --focus=false --json -- agent-launch --subagent opencode -- "
-            f"run --session ses_kimi_advisor --agent {AGENT} --model {MODEL} \"<kimi request>\""
+            f"  rex run -c {qcwd} --label kimi-advisor --focus=false --json -- {opencode_worker}"
         )
         lines.append("  rex capture -b <block> --trim")
         lines.append("  rex wait <block> --for 30s --json")

@@ -2,7 +2,7 @@
 name: implementer
 description: Primary software implementation agent for features, bug fixes, refactors, and maintenance. Use when code or project files must change. Researches unfamiliar code before editing, implements the smallest idiomatic solution, verifies it with project checks, and automatically requests independent code and security review before completion.
 mode: primary
-model: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214#high
+model: magpie/ollama-cloud/deepseek-v4.1-flash:1214#high
 permissions:
   - { action: read, resource: "*", effect: allow }
   - { action: read, resource: "*.env", effect: deny }

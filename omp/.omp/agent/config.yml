@@ -6,26 +6,26 @@
 # (clampThinkingLevelForModel). The owner approved `high` as omp's adapter mapping for the GLM
 # roles; omp never runs GLM at low or medium.
 modelRoles:
-  default: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  chat: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  plan: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  routine: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  task: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  smol: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  slow: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  commit: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  tiny: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  memory: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  widget: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
-  vision: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  default: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  chat: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  plan: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  routine: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  task: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  smol: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  slow: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  commit: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  tiny: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  memory: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  widget: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
+  vision: magpie/ollama-cloud/deepseek-v4.1-flash:1214:high
   # Complex implementation: explicit pick (`/model @complex`); never the default.
-  complex: magpie/pi/ollama-cloud/glm-5.4:high
+  complex: magpie/ollama-cloud/glm-5.4:high
   # Normal reviewer (`/review` -> task.agentModelOverrides.reviewer below).
-  review: magpie/pi/ollama-cloud/glm-5.4:high
+  review: magpie/ollama-cloud/glm-5.4:high
   # Kimi roles: reached only through /kimi-advisor, /kimi-decompose and an explicit complex review.
-  advisor: magpie/pi/ollama-cloud/kimi-k3.1-pro:medium
-  decompose: magpie/pi/ollama-cloud/kimi-k3.1-pro:medium
-  complex-review: magpie/pi/ollama-cloud/kimi-k3.1-pro:medium
+  advisor: magpie/ollama-cloud/kimi-k3.1-pro:medium
+  decompose: magpie/ollama-cloud/kimi-k3.1-pro:medium
+  complex-review: magpie/ollama-cloud/kimi-k3.1-pro:medium
 # No retry.fallbackChains are configured: a failed request reports the failure instead of
 # silently switching to another model.
 extensions:

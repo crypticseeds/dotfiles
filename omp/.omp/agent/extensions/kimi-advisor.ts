@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 
-const KIMI = "magpie/pi/ollama-cloud/kimi-k3.1-pro:medium";
+const KIMI = "magpie/ollama-cloud/kimi-k3.1-pro:medium";
 const OMP_TIMEOUT = "15m";
 const HOST_CACHE_MS = 30_000;
 const SHELL_OPS = new Set([">", "2>&1", "&&"]);
@@ -296,7 +296,7 @@ async function standalone(deps: Deps, p: Paths, mode: Mode, args: string, label:
 		throw new LaunchError(`Kimi run failed (gate ${record.gate_id}): ${error}`);
 	}
 	deps.write(resultPath, `${out.stdout.trim()}\n`);
-	await gate(deps, p, "complete", [...gateArgs, "--result-path", resultPath, "--resolved-model", "magpie/pi/ollama-cloud/kimi-k3.1-pro", "--resolved-effort", "medium"]);
+	await gate(deps, p, "complete", [...gateArgs, "--result-path", resultPath, "--resolved-model", "magpie/ollama-cloud/kimi-k3.1-pro", "--resolved-effort", "medium"]);
 	return { deliver: `Kimi ${mode.gateMode} (gate ${record.gate_id}, result ${resultPath}):\n${out.stdout.trim()}` };
 }
 
@@ -312,7 +312,7 @@ async function managed(deps: Deps, p: Paths, detected: HostState, job: Job, mode
 	if (found !== undefined) {
 		await gate(deps, p, "reconcile", [...gateArgs, "--host", detected.host, "--child-id", found]);
 		if (deps.exists(job.result)) {
-			await gate(deps, p, "complete", [...gateArgs, "--result-path", job.result, "--resolved-model", "magpie/pi/ollama-cloud/kimi-k3.1-pro", "--resolved-effort", "medium"]);
+			await gate(deps, p, "complete", [...gateArgs, "--result-path", job.result, "--resolved-model", "magpie/ollama-cloud/kimi-k3.1-pro", "--resolved-effort", "medium"]);
 			return { deliver: `Kimi ${mode.gateMode} (gate ${record.gate_id}, child ${found}, result ${job.result}):\n${deps.read(job.result)}` };
 		}
 		return { deliver: `Gate ${record.gate_id}: Kimi runs in visible ${detected.host} child ${found}. Result will be ${job.result}; run /${mode.gateMode === "decomposition" ? "kimi-decompose" : "kimi-advisor"} again with the same request to collect it.` };
@@ -367,7 +367,7 @@ export async function detectHost(deps: Deps, now = Date.now()): Promise<HostStat
 }
 
 function isKimi(pattern: string): boolean {
-	return pattern.startsWith("magpie/pi/ollama-cloud/kimi-k3.1-pro");
+	return pattern.startsWith("magpie/ollama-cloud/kimi-k3.1-pro");
 }
 
 export default function kimiAdvisor(pi: ExtensionAPI) {

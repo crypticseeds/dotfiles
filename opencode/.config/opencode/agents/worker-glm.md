@@ -1,7 +1,7 @@
 ---
 description: Complex implementation worker (GLM-5.4, medium effort). For ambiguous or cross-cutting work - debugging with no known cause, multi-module changes, design calls inside a brief.
 mode: all
-model: magpie/pi/ollama-cloud/glm-5.4#medium
+model: magpie/ollama-cloud/glm-5.4#medium
 permissions:
   - { action: shell, resource: "git push *", effect: deny }
   - { action: shell, resource: "git -C * push *", effect: deny }
