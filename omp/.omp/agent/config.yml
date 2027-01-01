@@ -1,7 +1,36 @@
+# Model routing. The approved registry is agents/.agents/model-routing/models.json; this file only
+# adapts it to omp roles. Every role is explicit, so no role inherits a built-in priority chain.
+# Effort suffixes: DeepSeek high, GLM high, Kimi medium. No 1017, no proprietary models.
+# GLM effort: the shared registry role is GLM-5.4 medium, but omp's Magpie catalog offers GLM-5.4
+# only at low/high/max and clamps a requested medium down to the forbidden `low`
+# (clampThinkingLevelForModel). The owner approved `high` as omp's adapter mapping for the GLM
+# roles; omp never runs GLM at low or medium.
 modelRoles:
-  default: magpie/mac-2/codex/gpt-6-luna:medium
+  default: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  chat: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  plan: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  routine: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  task: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  smol: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  slow: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  commit: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  tiny: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  memory: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  widget: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  vision: magpie/pi/ollama-cloud/deepseek-v4.1-flash:1214:high
+  # Complex implementation: explicit pick (`/model @complex`); never the default.
+  complex: magpie/pi/ollama-cloud/glm-5.4:high
+  # Normal reviewer (`/review` -> task.agentModelOverrides.reviewer below).
+  review: magpie/pi/ollama-cloud/glm-5.4:high
+  # Kimi roles: reached only through /kimi-advisor, /kimi-decompose and an explicit complex review.
+  advisor: magpie/pi/ollama-cloud/kimi-k3.1-pro:medium
+  decompose: magpie/pi/ollama-cloud/kimi-k3.1-pro:medium
+  complex-review: magpie/pi/ollama-cloud/kimi-k3.1-pro:medium
+# No retry.fallbackChains are configured: a failed request reports the failure instead of
+# silently switching to another model.
 extensions:
   - ~/.omp/agent/extensions/claude-statusline.ts
+  - ~/.omp/agent/extensions/kimi-advisor.ts
 symbolPreset: nerd
 composer:
   shape: claude
@@ -25,5 +54,18 @@ display:
   toolActivity: concise
   showTokenUsage: false
   showTurnTime: true
-defaultThinkingLevel: medium
+defaultThinkingLevel: high
+# Kimi never reviews passively. `/advisor on` or `omp --advisor` enables it for one session only.
+advisor:
+  enabled: false
+task:
+  # Ceiling for task spawns, not a ban: it caps xhigh/max down to high but an explicit
+  # `effort`/`:low` on a task call still runs at low. Only the model-role suffixes pin effort.
+  maxEffort: high
+  agentModelOverrides:
+    reviewer: "@review"
+    kimi-advisor: "@advisor"
+    decomposer: "@decompose"
+magicKeywords:
+  ultrathink: false
 hideThinkingBlock: true
