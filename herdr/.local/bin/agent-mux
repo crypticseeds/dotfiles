@@ -221,6 +221,7 @@ rules_herdr_app() {
   cat <<'EOF'
 Herdr Core (herdr-app) hosts this session. Delegated agents and long or background jobs run as visible hc children. Your harness blocks its own subagent and background features here, and the error gives the command.
 - Delegated agent (subagent, scout, reviewer, implementer): hc run --bg --name <slug> --cwd <dir> agent-launch --subagent <harness> -- <native args with an explicit model>. Check hc templates first for a ready-made one.
+- Launch workers in nono (`agent-launch --subagent`) only when this session is nono-sandboxed (`AGENT_SANDBOX=nono`); a non-sandboxed session uses hc run --bg --name <slug> --cwd <dir> -- agent-env <harness> <native args> without nono (add --gateway before claude for a gateway Claude worker).
 - Test suite, build, server, watcher, local CI: hc run --bg --name <job> --cwd <dir> -- <command>. Then hc wait <job> and hc read --lines 80 <job>.
 - Never use run_in_background, a shell &, or the Agent/Task/Workflow tool for these. Quick commands (ls, cat, git status) stay normal tool calls.
 - Parallel work: each task gets its own worktree (git worktree add .worktrees/<slug> -b agent/<slug>, then agent-worktree-setup .worktrees/<slug>) and its own visible worker: hc run --bg --name <slug> --cwd .worktrees/<slug> agent-launch --subagent <harness> -- <native args>. Never cd into or edit files in another worktree yourself (refused); inspect and verify with git -C <worktree>, and commit verified work there.
@@ -242,6 +243,7 @@ rules_rex() {
   cat <<'EOF'
 Rex hosts this session. Delegated agents and long or background jobs run as visible Rex blocks. Your harness blocks its own subagent and background features here, and the error gives the command.
 - Delegated agent (subagent, scout, reviewer, implementer): rex run -c <dir> --label <slug> --focus=false --json -- agent-launch --subagent <harness> -- <native args with an explicit model>. It prints .block_ids[0] (the worker's block) and .window_id: keep the block ID. An interactive worker gets no --wait; read it with rex capture -b <block> --trim and talk to it with rex send -b <block> <text>.
+- Launch workers in nono (`agent-launch --subagent`) only when this session is nono-sandboxed (`AGENT_SANDBOX=nono`); a non-sandboxed session uses rex run -c <dir> --label <slug> --focus=false --json -- agent-env <harness> <native args> without nono (add --gateway before claude for a gateway Claude worker).
 - Test suite, build, server, watcher, local CI, a finite advisor or review: rex run -c <dir> --label <job> --keep-open --json -- <command>. Then poll with rex wait <block> --for 30s --json and read the result with rex capture -b <block> --trim.
 - Every command names its target: -c <dir> for the working directory, -b <block> for the block. A new block goes to a new window; split it beside an anchor only when the layout needs it (rex run --split <direction> -b <anchor block> ...). Never act on whatever block happens to be focused.
 - Never use run_in_background, a shell &, or the Agent/Task/Workflow tool for these. Quick commands (ls, cat, git status) stay normal tool calls.

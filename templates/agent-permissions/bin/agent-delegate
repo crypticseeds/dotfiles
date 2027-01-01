@@ -78,26 +78,96 @@ def resources():
                       "memory_used_pct": round(100 * (1 - available / int(total_ram.split()[1])), 1)}))
 
 
-def worker_model(args, remote):
-    if args.harness is not None or args.provider != "openai":
-        return args.model
-    model = args.model.removeprefix("magpie/").removeprefix("pi/").removeprefix("codex/")
-    return f"magpie/{'pi/' if remote else ''}codex/{model}"
+HARNESSES = ("claude", "opencode", "omp", "codex")
 
-def worker(args, remote):
-    harness = args.harness or {"anthropic": "claude", "openai": "opencode"}[args.provider]
+
+def ancestor_harness():
+    """Nearest parent agent process (claude, opencode, omp, codex), or None."""
+    pid = os.getpid()
+    for _ in range(64):
+        if pid <= 1:
+            return None
+        try:
+            comm = Path(f"/proc/{pid}/comm").read_text().strip()
+            parent = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        if comm in HARNESSES or any(comm.startswith(h + "-") for h in HARNESSES):
+            return comm.split("-", 1)[0]
+        pid = parent
+    return None
+
+
+def detect_parent():
+    """(harness, gateway): parent agent harness and whether it follows the Magpie gateway policy."""
+    harness = ancestor_harness()
+    if harness is None:
+        if os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+            harness = "claude"
+        elif os.environ.get("OPENCODE_SESSION_ID") or os.environ.get("OPENCODE"):
+            harness = "opencode"
+        elif os.environ.get("PI_SESSION_ID"):
+            harness = "omp"
+        elif os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_CI"):
+            harness = "codex"
+    gateway = harness != "claude" or os.environ.get("AGENT_CLAUDE_ROUTING") == "magpie"
+    return harness, gateway
+
+
+def default_model(harness, gateway_claude):
+    if harness == "claude" and not gateway_claude:
+        return "sonnet"
+    if harness == "codex":
+        try:
+            import tomllib
+            return tomllib.loads((Path.home() / ".codex/config.toml").read_text())["model"]
+        except (ImportError, OSError, ValueError, KeyError):
+            raise SystemExit("agent-delegate: --model is required for codex workers")
+    try:
+        reg = json.loads((Path.home() / ".agents/model-routing/models.json").read_text())
+        entry = reg["roles"][reg["policy"]["default_role"]]
+        model = reg["models"][entry["model"]]
+        mid, effort = model["id"], entry.get("effort") or model.get("effort") or "high"
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SystemExit("agent-delegate: --model is required (model registry unavailable)")
+    if harness == "claude":
+        return mid.removeprefix("magpie/")
+    if harness == "opencode":
+        return "%s#%s" % (mid, effort)
+    return "%s:%s" % (mid, effort)
+
+
+def resolve_model(harness, gateway_claude, raw):
+    if raw is None:
+        return default_model(harness, gateway_claude)
+    if harness == "claude":
+        if not gateway_claude:
+            if raw.startswith(("magpie/", "ollama-cloud/", "pi/", "codex/")):
+                raise SystemExit("agent-delegate: plain claude follows Anthropic provider models; pass an Anthropic "
+                                 "model (sonnet, opus, haiku, ...) or run from cc/opencode/omp for gateway workers")
+            return raw
+        return raw.removeprefix("magpie/")
+    return raw
+
+
+def worker(args, remote, harness, model, gateway_claude, sandboxed):
     prompt = args.task
     if remote:
         prompt += "\nOn agents-box, run only focused unit tests for your own changes. The parent or CI runs the full suite."
-    model = worker_model(args, remote)
     if harness == "opencode":
-        native = [harness, "run", "--standalone", "--model", model, "--", prompt]
+        native = [harness, "run", "--model", model, "--", prompt]
+        if remote:
+            native.insert(2, "--standalone")
     else:
         native = [harness, "--model", model, "--", prompt]
-    launch = ["agent-env"] if remote else ["agent-launch", "--subagent"]
-    if harness == "opencode" and not remote:
-        launch.append("--standalone")
-        native.remove("--standalone")
+    # Routing and sandboxing follow the parent session: Claude gateway (cc) vs Anthropic-direct (plain claude),
+    # and nono (agent-launch --subagent) only when the parent session is itself nono-sandboxed.
+    if not remote and sandboxed:
+        launch = ["agent-launch", "--subagent"] + (["-g"] if harness == "claude" and gateway_claude else [])
+        if harness == "opencode":
+            launch.append("--standalone")
+    else:
+        launch = ["agent-env"] + (["--gateway"] if harness == "claude" and gateway_claude else [])
     return [*launch, *native]
 
 
@@ -111,7 +181,7 @@ def owner(terminal):
     return info.get("parent") if info.get("pid") == os.getpid() else terminal
 
 
-def admit(args):
+def admit(args, harness, model, gateway_claude, sandboxed):
     parent = hc("get", args.parent, "--json")
     if parent.returncode or json.loads(parent.stdout)["state"] != "live":
         raise SystemExit("Parent terminal is no longer live")
@@ -132,7 +202,7 @@ def admit(args):
     options = ["--on", "agents-box"] if remote else []
     result = hc("run", "--json", "--bg", "--name",
                 args.name, "--cwd", remote_cwd if remote else args.cwd,
-                *options, "--", *worker(args, remote))
+                *options, "--", *worker(args, remote, harness, model, gateway_claude, sandboxed))
     if result.returncode:
         raise SystemExit(result.stderr or result.stdout)
     print(result.stdout, end="", flush=True)
@@ -153,31 +223,46 @@ def main():
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--box-cwd")
     parser.add_argument("--pi-only", action="store_true", help="Keep this request queued for the Pi")
-    parser.add_argument("--provider", choices=("anthropic", "openai"), required=True)
-    parser.add_argument("--harness", choices=("claude", "opencode", "omp", "codex"))
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--harness", choices=HARNESSES, help="default: the parent agent's harness")
+    parser.add_argument("--model", help="default: the parent routing policy's default model for the harness")
     parser.add_argument("task")
     args = parser.parse_args()
     args.parent = os.environ.get("HC_TERMINAL_ID")
     if not args.parent:
         parser.error("run inside the parent Herdr terminal")
-    # The queue owns the worker and stays live until that worker exits.
+    # The queue owns the worker and stays live until that worker exits. Resolve the parent harness and
+    # routing policy before the re-exec: the queue terminal is detached from the parent agent process.
     queued = os.environ.get("AGENT_DELEGATE_PARENT")
     if not queued:
         args.parent = owner(args.parent)
         if not args.parent:
             parser.error("run agent-delegate directly, from the terminal that should own the worker")
+        parent_harness, parent_gateway = detect_parent()
+        parent_sandboxed = os.environ.get("AGENT_SANDBOX") == "nono"
         os.execv(HC, [HC, "run", "--bg", "--parent", args.parent, "--name", f"queue-{args.name}",
-                      "--", "/usr/bin/env", f"AGENT_DELEGATE_PARENT={args.parent}", "/usr/bin/python3", "-I", __file__,
-                      *os.sys.argv[1:]])
+                      "--", "/usr/bin/env", f"AGENT_DELEGATE_PARENT={args.parent}",
+                      f"AGENT_DELEGATE_HARNESS={parent_harness or ''}",
+                      f"AGENT_DELEGATE_GATEWAY={'1' if parent_gateway else '0'}",
+                      f"AGENT_DELEGATE_SANDBOX={'1' if parent_sandboxed else '0'}",
+                      "/usr/bin/python3", "-I", __file__, *os.sys.argv[1:]])
     args.parent = queued
+    parent_harness = os.environ.get("AGENT_DELEGATE_HARNESS") or None
+    parent_gateway = os.environ.get("AGENT_DELEGATE_GATEWAY", "1") == "1"
+    sandboxed = os.environ.get("AGENT_DELEGATE_SANDBOX") == "1"
+    harness = args.harness or parent_harness
+    if harness is None:
+        parser.error("could not determine the parent agent harness; pass --harness")
+    if parent_harness == "claude" and not parent_gateway and harness != "claude":
+        parser.error("plain claude follows Anthropic provider models; use a claude worker or run cc/opencode/omp for gateway workers")
+    gateway_claude = parent_gateway if parent_harness == "claude" else True
+    model = resolve_model(harness, gateway_claude, args.model)
     STATE.mkdir(mode=0o700, exist_ok=True)
     previous = None
     with (STATE / "admission.lock").open("a") as lock:
         while True:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
-                status = admit(args)
+                status = admit(args, harness, model, gateway_claude, sandboxed)
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
             if isinstance(status, tuple):
