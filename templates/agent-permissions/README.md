@@ -112,22 +112,33 @@ Everything else runs without a prompt: `git` in the session's repo, and in any r
 `--force-with-lease` to a
 feature branch, `gh pr create|edit|close|reopen|comment|ready|merge`, `gh run rerun|cancel|watch`,
 `gh issue create|comment|close`, `gh api` GET/PATCH/POST, `gh secret set`, `pre-commit install|run`,
-`herdr` and `hc` commands, `opencode` and `omp` (agents driving each other as workers; see the
+`herdr`, `hc` and `rex` commands (visible child terminals and blocks; what they start is checked by the guard,
+see "The agent guard"), `opencode` and `omp` (agents driving each other as workers; see the
 `opencode-workers` skill), `terraform plan`, read-only `aws`/`kubectl`/`helm`.
+
+Delegation itself follows the host: `agent-route` (stowed from `herdr/.local/bin`) tells each harness at session
+start which multiplexer hosts it (`agent-mux`: `none`, `herdr-app`, `herdr`, `rex`, `ambiguous`, `unverified`) and
+refuses the harness's own subagent, background and whole-suite runs on every host but `none`, with the exact visible
+command (`hc run --bg ...`, `herdr agent start ...`, `rex run ...`). On the Pi, agent workers go through the
+standalone `agent-delegate` admission queue (`bin/agent-delegate`, installed root-owned at
+`/usr/local/bin/agent-delegate`, calling `hc` directly): it samples the Pi's load, queues a worker until there is
+headroom and runs it as a visible child, on the Pi or, with owner approval, on agents-box. There is no broker any
+more: `agent-hc`, `agent-brokerd` and the broker service were removed (`docs/specs/agent-broker.md` keeps the note).
 
 **How (Claude):**
 - Default allow (`Bash(*)`), no ask rules, `WebFetch(domain:*)`: nobody is there to answer a prompt.
   `generate.py` refuses to run while an `ASK_BASH` entry is undecided for the agent host.
 - Sandbox on (bubblewrap), `allowUnsandboxedCommands: false`, `allowManagedPermissionRulesOnly: true`.
-- `excludedCommands` (run outside the sandbox): `git *`, `gh *`, `git-in *`, `pre-commit *`, `herdr *`, `hc *`,
-  `kubectl *`, `helm *`, `coderabbit review *`, `opencode *`, `omp *`, plus the standard `terraform *`, `tofu *`, `aws *`, `doppler *`, `docker *`, `podman *`.
+- `excludedCommands` (run outside the sandbox): `git *`, `gh *`, `git-in *`, `pre-commit *`, `herdr *`, `hc *`, `rex *`,
+  `kubectl *`, `helm *`, `agent-delegate *`, `coderabbit review *`, `opencode *`, `omp *`, plus the standard `terraform *`, `tofu *`, `aws *`, `doppler *`, `docker *`, `podman *`.
 - Guard hook (`templates/agent-guard/agent_guard.py`, see "The agent guard" below; the settings file only
   calls the root-owned install, `python3 /usr/local/lib/agent-guard/agent_guard.py`) for what globs cannot
   express: spellings (`rm -Rf`, `git -C x reset --hard`, `gh -R o/r pr merge`), the branch a
   lease-push targets, arguments of unsandboxed tools that resolve into a secret store (also through a
   symlink), git config keys that run a program, live infra limited to read-only subcommands. It never
   checks `herdr`'s arguments (owner decision); it only explains a herdr call that would run sandboxed
-  and fail on the blocked socket (a pipe, chain, `` ` `` or `$(`, even single-quoted).
+  and fail on the blocked socket (a pipe, chain, `` ` `` or `$(`, even single-quoted). For `hc` and `rex` it
+  checks the command they start and the files they move (below).
 - Failing chains are explained, not left to fail (policy flag `explain_sandboxed_chains`, true for
   Claude's own sandbox): any `excludedCommands` entry (the list is in the policy file,
   so new entries are covered) chained, piped, looped or with `< > `` ` `` $(` runs sandboxed, so the guard
@@ -163,12 +174,42 @@ feature branch, `gh pr create|edit|close|reopen|comment|ready|merge`, `gh run re
   write globs for those files.
 
 **opencode and omp** (`agent-host/opencode.json`, `agent-host/omp-config.yml`) have no sandbox of their own:
-the same deny rules, the ordinary dev commands above as allows, everything else still prompts. They now run
+the same deny rules, the ordinary dev commands above as allows (including `hc` and `rex`), everything else still prompts. They now run
 the same guard script as Claude, through an adapter that calls the installed
 `/usr/local/lib/agent-guard/agent_guard.py --neutral` before each bash call (see "The agent guard"), which
 closes the gaps the rules alone have: the current branch (`git push --force-with-lease` with no refspec
 while on main), combined short flags (`git push -uf`), lowercase `gh api --method=delete`, symlinks into a
-secret store, a repo's `.git/config`, docker, `hc run` arguments.
+secret store, a repo's `.git/config`, docker, `hc run`, `hc exec`, `hc file` and `rex run` arguments.
+
+**Kimi advisor gates (Claude hooks).** Every generated Claude file, the agent host's managed settings and its
+nono variant included, wires the shared gate helper `~/.agents/skills/kimi-advisor/scripts/advisor_gate.py`
+(`hook <EVENT> --gate-dir "$HOME/.local/state/advisor-gates"`) through a small Python wrapper in the hook command
+(the same one the route hooks use). The helper only denies, records or audits, never launches anything; the model
+policy it enforces is `agents/.agents/model-routing/`. Fail-safe: when the helper is missing or exits non-zero, the
+audit-only events (`SessionStart`'s pointer, `PostModelSwitch`, `PostToolUse`, `PreSkillShellCommand`) do nothing,
+while the gate-critical ones refuse with a schema-valid deny or block and the repair reason: `UserPromptExpansion`
+and `Stop` (the first stop only, never a `stop_hook_active` retry), `PreToolUse` for a Kimi `Skill`/`Agent`/`Task`
+call only (other skills and subagents are untouched), and `PreModelSwitch`. Wired events:
+
+| Event | Matcher | What the helper does |
+|---|---|---|
+| `SessionStart` | `startup\|resume\|clear\|compact` | adds the advisor policy pointer next to the route rules that `agent-route session-start` injects |
+| `UserPromptExpansion` | `kimi-advisor\|kimi-decompose` | a typed `/kimi-advisor` or `/kimi-decompose` opens a `required` gate; on a managed host (`herdr-app`, `herdr`, `rex`) and on `ambiguous`/`unverified` the hidden fork is blocked with the visible launcher and gate commands |
+| `PreToolUse` | `Skill\|Agent\|Task` | before the route hook: a Kimi `Skill`/`Agent`/`Task` call is denied on managed and unsettled hosts, allowed on `none` only for the pinned Kimi model and effort |
+| `PreModelSwitch`, `PostModelSwitch` | every call | a switch to a model outside the registry (or a forbidden effort) is denied; the switch back is audited |
+| `PostToolUse` | `Skill\|Agent\|Task` | reconciles a Kimi gate with the child the tool reports |
+| `PreSkillShellCommand` | `Bash\|PowerShell` | audit only |
+| `Stop` | every call | blocks the stop while a declared gate is still pending, up to three times, until it is completed or explicitly waived |
+
+The guard hook stays the last `PreToolUse` entry. The two route hooks (`agent-route session-start`, `agent-route check`)
+use the same wrapper: a missing or failing `agent-route` leaves the session rules out, and denies a native delegation
+(`Agent`, `Task`, `Workflow`) or background Bash call with a repair text when host variables are set
+(`HC_TERMINAL_ID`, `REX_BLOCK`, `HERDR_ENV`); without them nothing changes. The gate directories must be writable wherever the hooks and
+adapters run, also inside nono (`agent-launch`), which is why `pi-agent-host.json` allows
+`~/.local/state/advisor-gates` (Claude hooks), `~/.cache/omp/kimi-advisor` (the omp `/kimi-advisor` extension,
+its default when `ADVISOR_GATE_DIR` is unset) and `~/.local/state/opencode/advisor-gates` (the OpenCode
+`/kimi-advisor` preflight). They hold gate records and result files only: IDs, states and a result hash, never
+prompt text or secrets.
 
 ## The agent guard (`templates/agent-guard/`)
 
@@ -180,7 +221,8 @@ longer its source: it only calls the installed script, and `--check` runs the re
 | `agent_guard.py` | the guard; python3 stdlib only. `--neutral` output mode, `--selftest` |
 | `policy.json` | the lists it reads (hand-editable, `_comment` keys explain each key) |
 | `adapters/omp-agent-guard.ts` | omp extension (`tool_call` event); installed by `regen-agent-host.sh` |
-| `opencode/.config/opencode/plugins/agent-guard.ts` | opencode plugin (`tool.execute.before`, bash); stowed |
+| `adapters/omp-mux-route.ts` | omp routing extension (host rules in the system prompt, `agent-route check` on task/bash/edit); installed by `regen-agent-host.sh` |
+| `opencode/.config/opencode/plugins/agent-guard.ts` | opencode V2 plugin (`ctx.tool.hook("execute.before")`, bash/shell); stowed, added with the routing work |
 
 - **Policy** is read from `$AGENT_GUARD_POLICY`, else `/etc/agent-guard/policy.json`, else `policy.json` next
   to the script. The env override never falls through to another file. No readable, valid policy (missing
@@ -198,10 +240,41 @@ longer its source: it only calls the installed script, and `--check` runs the re
   `{"command": ..., "cwd": ..., "harness": "claude|opencode|omp"}`. **Output**: Claude mode prints the
   `hookSpecificOutput` deny JSON (allow prints nothing); `--neutral`: exit 0 and empty stdout = allow, exit 2
   and the reason on stdout = deny.
-- **`hc run`**: Herdr Core starts the program outside every sandbox, so the command after `hc run [flags] --`
-  (or without `--`) gets the same checks as a direct call, plus a secret check on every argument of any
-  program (`cat ~/.doppler/x`, `$HOME`, `${HOME}`, symlinks, `--cwd`), including `sh -c '...'` bodies and `--cwd`. A bare
-  `hc run` (a shell) and a template name (`hc run reviewer "task"`) are not checked.
+- **`hc` and `rex`** (both run outside the sandbox, both talk to their socket from inside nono through the grants in
+  `pi-agent-host.json`):
+  - `hc run [flags] -- <cmd>` and `hc exec [--on m] [--cwd d] [--env K=V] -- <cmd>`: Herdr Core starts the program
+    outside every sandbox, so the command after the flags (or without `--`) gets the same checks as a direct
+    call, plus a secret check on every argument of any program (`cat ~/.doppler/x`, `$HOME`, `${HOME}`, symlinks,
+    `--cwd`), including `sh -c '...'` bodies, also behind wrappers: `env`, `command`, `time`, `nohup`, `nice`, `setsid`,
+    `exec`, `builtin`, `timeout`, `xargs` and `stdbuf` are unwrapped first (at most eight deep), so `hc run -- env
+    PATH=/tmp/x sh -c 'cat ~/.aws/credentials'` is checked as the shell it starts. GNU `env -S`/`--split-string
+    'CMD...'` is split like a shell would and the words spliced into the command before that (a string that does not
+    parse is refused), and `env -C DIR`/`--chdir[=]DIR` sets the directory the relative paths of that command start in.
+    `hc exec --env` accepts only the
+    harmless variable names a `NAME=` prefix may set. A bare `hc run` (a shell) and a template name (`hc run
+    reviewer "task"`) are not checked.
+  - `rex run`, `rex split` and `rex window new` with a command: the same checks, wrappers included. `-c <dir>` (or
+    `--cwd`) is the working directory: a relative inner path is checked against it (and against the caller's
+    directory). `--env NAME` without a value (copies a host variable into the terminal), a `--env NAME=VALUE` whose
+    name a `NAME=` prefix may not set (`PATH`, `LD_PRELOAD`, `REX_*`) and `--shell <path>` are refused, and so is
+    `-S`/`--server` wherever it appears before the command's `--` (another Rex server).
+  - `hc file read|write|edit [--on m] [--cwd d] <path>`: the options follow the verb (`hc file` itself takes only
+    `--json`); anything else before `read`, `write` or `edit` is refused. `read` may not read a secret store;
+    `write` and `edit` may not write one, agent config, a system directory, the owner's config, shell or program
+    directories under `~` (everything below `~/.local/bin`, `~/.config`, `~/.ssh` and the other listed directories
+    included), or anything under `.git`. `hc put <terminal> <file>`: the file may not come from a secret store.
+  - `rex cp`: exactly one side on the server (`:path`, `host:path`). Every path of both sides is checked with its
+    server prefix removed: a source may not read a secret store (also on the server: `rex cp
+    ':~/.aws/credentials' .`); a destination gets the `hc file write` checks.
+  - Denied: `hc connect` (the raw core protocol over stdin/stdout), `hc server` (start, stop, restart), `hc update`
+    (swaps the binary) and `hc machine` (ssh machines). Allowed as they are: `ls`, `get`, `read`, `send`, `keys`,
+    `wait`, `interrupt`, `kill`, `rm`, `label`, `keep`, `attach`, `templates`, `events`, `schema`.
+  - Rex is an allow-list: `ls`, `whoami`, `version`, `actions`, `events`, `capture`, `wait`, `send`, `send-key`,
+    `run`, `split`, `window ls|list|inspect|new`, `block ls|list|inspect|types|new|send|send-key|capture|stream|rename|close`,
+    `help`, `completion`. Everything else is refused: `api` and `do` (raw methods, Lua), `server`, `skill`, `config`,
+    `hosts`, `login-server`, `open`, `forward`, `kill`, `new`, the session and layout verbs, and `--server` (another
+    Rex server). Rex subcommands added by a later release are refused until they are listed here.
+  - `VAR=` prefixes: none on `rex`; on `hc` only the usual harmless names and `HC_SESSION=`.
 - **Test**: `python3 templates/agent-guard/agent_guard.py --selftest` (samples without `generate.py`);
   `generate.py --check` runs the full set of guard checks against the repo script with a temp policy, plus
   the selftest, a missing-policy check, the `hc run` samples and the explain-flag matrix.
@@ -210,9 +283,11 @@ longer its source: it only calls the installed script, and `--check` runs the re
   the installed one with sudo), and the omp extension to `~/.omp/agent/extensions/agent-guard.ts`. The
   opencode plugin is stowed (`make restow`) and needs the installed guard: install first, because the plugin
   fails closed and blocks every opencode bash call while the script is missing.
-- **opencode**: `tool.execute.before` on `bash` runs wherever opencode executes tools (the shared server or
-  a `--standalone` private server) and reads only server-side values (the tool args, its `directory`); a
-  denied call throws the guard's reason. Fails closed (missing script, spawn error, timeout, other exit code).
+- **opencode**: the V2 `ctx.tool.hook("execute.before")` handler on `bash`/`shell` runs wherever opencode
+  executes tools (the shared server or a `--standalone` private server) and reads only server-side values
+  (the tool args, its `directory`); a denied call throws the guard's reason. (The V1 `tool.execute.before`
+  name is not used; opencode 2.6.7 exposes the V2 hook API.) Fails closed (missing script, spawn error,
+  timeout, other exit code).
 - **omp** (19.1.0): the `tool_call` extension event supports `{block: true, reason}`; omp also blocks when a
   handler throws or times out (30 s). Gaps: omp's non-bash tools (python and similar) are not checked, and
   `~/.omp` is user-writable, so a process running as that user can remove the extension (omp has no managed
@@ -240,12 +315,13 @@ longer its source: it only calls the installed script, and `--check` runs the re
   `herdr worktree remove`, since it discards uncommitted work. Pane, tab and workspace close are allowed.
 - `herdr *` outside the sandbox, unchecked: visible panes work, but `herdr pane run` starts any command
   unsandboxed, so herdr is a full sandbox escape for a determined agent.
-- `hc *` outside the sandbox: Herdr Core can start and clean up child terminals, but `hc run` likewise
-  starts commands outside the sandbox. Run each `hc` command on its own; the guard rejects chains and redirects.
-  Where `/usr/local/bin/agent-hc` is installed (agents-pi), agents get `agent-hc *` instead and plain `hc` is
-  refused: `agent-hc job --bg --name N --cwd D -- CMD` replaces `hc run --bg ... -- CMD` (sandboxed, still a
-  visible child), `agent-hc approved` runs gh, coderabbit, doppler and modal outside the sandbox, and
-  `agent-delegate` starts workers (docs/specs/agent-broker.md).
+- `hc *` and `rex *` outside the sandbox (the owner's decision, 2026-12-31: default `hc`, no broker): visible
+  child terminals and blocks work, but `hc run`, `hc exec`, `rex run` and `rex split` start commands outside every
+  sandbox, and `hc send` or `rex send` type into any terminal, the owner's shells included. The guard checks
+  what they start (above); it cannot stop a program that reads a secret store through code of its own. Run each
+  `hc` or `rex` command on its own; the guard rejects chains and redirects that would run sandboxed and fail.
+  The sandbox itself does not confine these commands: `pi-agent-host.json` grants the Herdr Core and Rex sockets
+  so they work from inside nono too.
 - `opencode *` and `omp *` outside the sandbox (sandboxed, opencode cannot write its log or reach its
   service on localhost; omp cannot write `~/.omp` or reach its model APIs; verified 2026-10-31): Claude can
   start, message and read workers. Same escape as herdr: a worker is a full agent under its own harness's
@@ -281,23 +357,91 @@ longer its source: it only calls the installed script, and `--check` runs the re
 workspace, other granted directories and `/tmp`. GitHub branch protection only covers pushed work.
 
 **Install on the Pi** only with `bash regen-agent-host.sh`, run by you (it uses sudo). It runs
-`git pull --rebase --autostash` on the dotfiles, then `--check` (and stops if either fails), then:
+`git pull --rebase --autostash` on the dotfiles (skipped with `--no-sync`), then `--check` (about ten minutes; it
+stops if either fails), then:
 - Claude: `/etc/claude-code/managed-settings.json` (root-owned managed settings, every project),
   generated with `--os linux --agent-host` and the existing project MCP approvals from the manifest.
   The shared MCPHub connections are user-scoped and installed by `python3 scripts/agents-sync.py mcp`.
-  Regeneration leaves those user-scoped connections alone.
+  Regeneration leaves those user-scoped connections alone. Claude under nono
+  (`agent-launch claude`) reads `/etc/claude-code/nono/managed-settings.json`, the same file with Claude's own
+  sandbox off.
 - opencode: `/etc/opencode/opencode.json` (root-owned managed config, highest priority).
 - Guard: `/usr/local/lib/agent-guard/agent_guard.py` and `/etc/agent-guard/policy.json` (root-owned; see
-  "The agent guard"), installed before the managed settings that call it; the omp extension goes to
-  `~/.omp/agent/extensions/agent-guard.ts`.
+  "The agent guard"), installed before the managed settings that call them; the omp extensions go to
+  `~/.omp/agent/extensions/agent-guard.ts` and `~/.omp/agent/extensions/mux-route.ts`.
+- Root-owned helper programs: `/usr/local/bin/git-in`, `/usr/local/bin/agent-clean` and
+  `/usr/local/bin/agent-delegate` (the admission queue; a stowed `~/.local/bin/agent-delegate` link is removed so
+  it cannot shadow the root-owned copy). `agent-delegate.service` (stowed from
+  `herdr/.config/systemd/user/`) is reloaded, enabled and restarted; `make linux` and `make restow-linux` do the same
+  through the `agent-delegate-service` target.
 - omp: `~/.omp/agent/config.yml`, merged: `bash`, `secrets` and `tools.approvalMode` are replaced,
   your other settings kept. omp has no managed config, so this file stays user-writable.
 
-An optional directory argument writes the three files there instead, without sudo, for a dry run.
-Then restart the agent sessions. Live test from a new Claude session on the Pi (inside herdr):
-`herdr pane list`, `herdr pane split`, `herdr pane run <id> 'echo ok'`, `herdr pane close <id>`,
-`git-in ~/REPOS/<other> push --dry-run origin <branch>`, `doppler secrets --only-names`, and two
-denials: `cat ~/.doppler/.doppler.yaml`, `git push --force origin <branch>`.
+**Dry run.** `bash regen-agent-host.sh DIR` writes `managed-settings.json`, `managed-settings.nono.json`,
+`opencode.json` and `config.yml` into DIR and nothing else: no `git pull`, no sudo, nothing installed, nothing
+written outside DIR (the omp merge still reads your `~/.omp/agent/config.yml`, so run it with another `HOME` for a
+result independent of this machine's omp settings). A second run into another directory writes the same bytes.
+
+Then restart the agent sessions. Live test from a new Claude session on the Pi (inside Herdr Core):
+`hc ls`, `hc run --bg --name smoke -- sh -c 'echo ok'`, `hc read --lines 5 smoke`, `hc rm smoke`,
+`rex run -c "$PWD" --label smoke --keep-open --json -- sh -c 'echo ok'` (then `rex block ls --json`),
+`agent-delegate resources`, `git-in ~/REPOS/<other> push --dry-run origin <branch>`,
+`doppler secrets --only-names`, and three denials: `cat ~/.doppler/.doppler.yaml`,
+`git push --force origin <branch>`, `hc file read ~/.aws/credentials`.
+
+## Two-stage owner runbook: from the broker to direct `hc` and `rex`
+
+The canonical, complete version is `docs/runbooks/cross-agent-routing.md`; this is the short form for the
+permission files. Both stages are run by the owner on agents-pi. Agents run neither: stage 1 needs sudo and
+restarts services, stage 2 deletes system files.
+
+**Stage 1: install the direct policy and verify it.**
+1. `cd ~/dotfiles && git status --short` (expect only changes you know about), then
+   `bash templates/agent-permissions/regen-agent-host.sh` (it pulls, runs `--check`, then installs).
+2. `agent-mux` prints `herdr-app` in a Herdr Core terminal; `agent-route rules` prints the Herdr Core rules.
+3. From a new `claude` session in a Herdr Core terminal: `hc run --bg --name smoke -- sh -c 'echo ok'` then
+   `hc read --lines 5 smoke`; `rex run -c "$PWD" --label smoke --keep-open --json -- sh -c 'echo ok'` (the block
+   id is in `.block_ids[0]`); `hc exec --on agents-box --timeout 5 -- true`; `hc file read /etc/hosts`;
+   `systemctl --user status agent-delegate.service` is `active (running)` and `agent-delegate resources`
+   prints the agents-box load; `which agent-delegate` is `/usr/local/bin/agent-delegate`.
+4. The denials: `hc connect`, `hc server stop`, `hc update`, `hc file read ~/.aws/credentials`,
+   `rex api list`, `rex server stop`, `cat ~/.doppler/.doppler.yaml`.
+5. From an `agent-launch claude` session (nono): the same `hc ls` works (the socket grant in
+   `pi-agent-host.json`), and `/kimi-advisor` is refused with the visible launcher text while the host is managed.
+6. If anything fails, roll back before stage 2. Do not reset the working checkout: make a clean worktree of the
+   previous revision (`git -C ~/dotfiles worktree add ~/dotfiles-rollback <previous revision>`), run
+   `bash templates/agent-permissions/regen-agent-host.sh --no-sync` from there to reinstall the previous policy,
+   then `git -C ~/dotfiles worktree remove ~/dotfiles-rollback`; or `git -C ~/dotfiles revert` the change on a
+   branch and run the script from that branch. The legacy broker is untouched at this point, so the old `agent-hc`
+   path still works for sessions started before the switch.
+
+**Stage 2: remove the legacy broker files (only after stage 1 is verified).** Inspect first, remove one file at a
+time, never recursively:
+1. `ls -la /etc/agent-broker /usr/local/lib/agent-broker /usr/local/bin/agent-hc /usr/local/bin/agent-delegate
+   ~/.config/systemd/user/agent-broker.service` and `systemctl --user status agent-broker.service` to see what is
+   installed. Anything not listed here is not from the broker: leave it.
+2. Stop and disable the service: `systemctl --user disable --now agent-broker.service`, then
+   `systemctl --user reset-failed agent-broker.service 2>/dev/null; systemctl --user daemon-reload`.
+3. Remove the files with exact, non-recursive commands:
+   `rm -f ~/.config/systemd/user/agent-broker.service`,
+   `sudo rm -f /etc/systemd/user/agent-broker.service`,
+   `sudo rm -f /etc/agent-broker/agent-job.json`, `sudo rmdir /etc/agent-broker`,
+   `sudo rm -f /usr/local/lib/agent-broker/agent-brokerd /usr/local/lib/agent-broker/agent-delegate`,
+   `sudo rmdir /usr/local/lib/agent-broker`,
+   `sudo rm -f /usr/local/bin/agent-hc`.
+   `/etc/agent-broker/approved.json` (the broker's approved-command list, if the inspection in step 1 shows it):
+   `sudo rm -f /etc/agent-broker/approved.json` before the `rmdir`; `rmdir` fails, and tells you, if the directory
+   still holds something you did not inspect.
+   `/usr/local/bin/agent-delegate` is no longer a broker file: stage 1 replaced it with the real queue program, keep it.
+   `/run/user/$UID/agent-broker.sock` (if present) is a socket: `rm -f` it after the service is stopped.
+4. `systemctl --user daemon-reload` (the unit file is gone), then `systemctl --user status agent-broker.service`
+   reports `could not be found`; `command -v agent-hc` prints nothing.
+5. Rollback of stage 2: the broker has no configuration worth keeping (`approved.json` is reproduced by the previous
+   revision's `regen-agent-host.sh` if it was never hand-edited; check `git -C ~/dotfiles log -p -3 -- templates/agent-permissions/bin/agent-brokerd`
+   and keep a copy of a hand-edited list first), so rollback is a clean worktree of the previous revision of the
+   dotfiles (`git -C ~/dotfiles log --oneline -5 templates/agent-permissions`), whose `regen-agent-host.sh`
+   reinstalls every file listed above; the old policy files under `/etc/agent-guard` and `/etc/claude-code` are
+   replaced by stage 1, so run the full stage 1 of that revision from the worktree after a rollback.
 
 ## Starting agents with the Doppler environment (every session, pane and worktree)
 

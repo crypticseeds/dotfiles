@@ -1,10 +1,10 @@
 [Unit]
-Description=Sample Pi resource usage for agent delegation
+Description=Pi resource sampling for the agent-delegate admission queue
 # installed root-owned by templates/agent-permissions/regen-agent-host.sh
-ConditionPathExists=/usr/local/lib/agent-broker/agent-delegate
+ConditionPathExists=/usr/local/bin/agent-delegate
 
 [Service]
-ExecStart=/usr/bin/python3 -I /usr/local/lib/agent-broker/agent-delegate sample
+ExecStart=/usr/bin/python3 -I /usr/local/bin/agent-delegate sample
 Restart=on-failure
 RuntimeDirectory=agent-delegate
 RuntimeDirectoryMode=0700

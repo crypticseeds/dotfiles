@@ -1,7 +1,8 @@
 {
   "meta": {
     "name": "pi-agent-host",
-    "version": "0.3.0"
+    "version": "0.4.0",
+    "description": "agent-base plus the agent host's grants. 0.4.0: direct Herdr Core and Rex sockets (the agent-broker socket is gone) and writable advisor gate directories (kimi-advisor hooks, omp and opencode preflight)."
   },
   "extends": "agent-base",
   "workdir": {
@@ -16,7 +17,10 @@
       "~/.npm",
       "~/.cargo/registry",
       "~/.cargo/git",
-      "~/.cache/ms-playwright"
+      "~/.cache/ms-playwright",
+      "~/.local/state/advisor-gates",
+      "~/.local/state/opencode/advisor-gates",
+      "~/.cache/omp/kimi-advisor"
     ],
     "read": [
       "$XDG_STATE_HOME/herdr-core/default/files",
@@ -33,11 +37,12 @@
       "~/.config/git"
     ],
     "unix_socket": [
-      "$XDG_RUNTIME_DIR/agent-broker.sock",
+      "$XDG_RUNTIME_DIR/rex/server.sock",
       "/run/docker.sock"
     ],
     "unix_socket_subtree": [
-      "$XDG_CONFIG_HOME/herdr/sessions"
+      "$XDG_CONFIG_HOME/herdr/sessions",
+      "$XDG_RUNTIME_DIR/herdr-core"
     ]
   },
   "environment": {
