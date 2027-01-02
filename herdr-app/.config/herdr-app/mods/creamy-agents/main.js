@@ -2,7 +2,7 @@
 // A viewed done agent stays in Done until left.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
@@ -87,7 +87,40 @@ export default class Agents extends View {
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
     this.pins = JSON.parse(localStorage.getItem("pins") ?? "[]");
+    this.scroll = ScrollHandle.new();
+    this.bar = { visible: false, hover: false, top: 0, height: 0, overflow: false, offset: null, at: 0 };
     cx.timer.every(30000, (cx) => cx.notify());
+    cx.timer.every(100, (cx) => this.scrollBar(cx));
+  }
+
+  scrollBar(cx) {
+    let off, ch, vh;
+    try {
+      off = this.scroll.offset().y;
+      ch = this.scroll.content_size().height;
+      vh = this.scroll.viewport_size().height;
+    } catch { return; }
+    const now = Date.now();
+    const b = this.bar;
+    if (b.offset !== null && off !== b.offset) b.at = now;
+    b.offset = off;
+    const overflow = ch > vh + 1;
+    const show = overflow && (b.hover || now - b.at < 1200);
+    const thumb = overflow ? Math.max(24, Math.min(vh, vh * (vh / Math.max(ch, 1)))) : 0;
+    const max = Math.max(1, ch - vh);
+    const top = overflow ? Math.max(0, Math.min(vh - thumb, (off / max) * (vh - thumb))) : 0;
+    const changed = overflow !== b.overflow || show !== b.visible || Math.abs(thumb - b.height) > 0.5 || Math.abs(top - b.top) > 0.5;
+    b.overflow = overflow;
+    b.visible = show;
+    b.height = thumb;
+    b.top = top;
+    if (changed) cx.notify();
+  }
+
+  hoverBar(on, cx) {
+    if (this.bar.hover === on) return;
+    this.bar.hover = on;
+    this.scrollBar(cx);
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -318,19 +351,18 @@ export default class Agents extends View {
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       if (collapsed && roomy()) {
-        // Centered as one group (icon, number, status), like the spaces rail.
+        // Centered as one group (icon, status), matching the wide agents list: no numbers.
         return h_flex()
           .id(`ag-${a.address}`)
           .h(26)
           .flex_none()
           .items_center()
           .when(named(), (el) => el.px(16)).when(!named(), (el) => el.justify_center())
-          .gap(4)
+          .gap(6)
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          // Fixed slots (icon 16, number 18, status 14) so the columns line up with the spaces rail.
+          // Fixed slots (icon 16, status 14) so the columns line up with the spaces rail.
           .child(h_flex().size(16).flex_none().items_center().justify_center().when(pic != null, (el) => el.child(icon(a.program, 14, t.foreground))))
-          .when(numbered(), (el) => el.child(div().w(18).flex_none().whitespace_nowrap().text_center().text_color(t.muted).child(String(i + 1))))
           .when(named(), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(a.space_name)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -338,13 +370,13 @@ export default class Agents extends View {
         return h_flex()
           .id(`ag-${a.address}`)
           .h(26)
-          .px(8)
+          .px(4)
           .flex_none()
           .items_center()
           .gap(4)
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
+          .child(h_flex().size(14).flex_none().items_center().justify_center().when(pic != null, (el) => el.child(icon(a.program, 12, t.foreground))))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
       const when = this.since(a);
@@ -478,7 +510,13 @@ export default class Agents extends View {
       .when(list.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
-      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
+      .child(v_flex().flex_1().min_h(0).relative()
+        .on_hover((on, cx) => this.hoverBar(on, cx))
+        .child(v_flex().id("ag-list").size_full().px(collapsed ? 0 : 8).overflow_y_scroll().track_scroll(this.scroll).children(rows))
+        .when(this.bar.visible, (el) => el.child(
+          div().absolute().top(0).bottom(0).right(0).w(8)
+            .child(div().absolute().top(0).bottom(0).left(3.5).w(1).bg(t.muted + "59"))
+            .child(div().absolute().left(2).w(4).top(this.bar.top).h(this.bar.height).rounded_full().bg(t.muted)))))
       .child(
         h_flex()
           .h(28)

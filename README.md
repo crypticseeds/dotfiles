@@ -2,7 +2,7 @@
 
 Personal configuration for macOS and Linux, deployed with GNU Stow. One
 source of truth for shell, editor, terminal, and AI harness config (Claude
-Code, Codex, Cursor, opencode, pi).
+Code, Codex, opencode, pi).
 
 ## Fresh machine
 
@@ -62,7 +62,7 @@ Each top-level directory is a stow package mirroring `$HOME`:
 | Package | Deploys to | Notes |
 |---|---|---|
 | `agents/` | `~/.agents` | AI source of truth: AGENTS.md, skills, subagents |
-| `claude/` `codex/` `cursor/` `opencode/` `omp/` `pi/` `hermes/` | `~/.claude`, `~/.omp` etc. | Harness configs; stowed `--no-folding` so runtime state stays out of the repo |
+| `claude/` `codex/` `opencode/` `omp/` `pi/` `hermes/` | `~/.claude`, `~/.omp` etc. | Harness configs; stowed `--no-folding` so runtime state stays out of the repo |
 | `zsh/` `nvim/` `starship/` `wezterm/` `herdr/` | `~/.zshrc`, `~/.config/...` | Cross-platform |
 | `herdr-app/` | `~/.config/herdr-app` | Herdr desktop app (keys, settings); stowed `--no-folding` so the app's runtime state stays out of the repo |
 | `sheprd/` | `~/.config/sheprd/config-gpui.local.toml`, `~/.config/sheprd/themes` | Sheprd overrides and its color theme; the managed config-gpui.toml stays out of the repo |
@@ -72,7 +72,7 @@ Each top-level directory is a stow package mirroring `$HOME`:
 | `docs/` | not stowed | Reference notes, e.g. [local Kubernetes](docs/kubernetes/README.md) |
 | `templates/` | not stowed | Per-project starter files to copy, e.g. [agent permissions](templates/agent-permissions/README.md) (secret hygiene + write boundary for Claude Code, opencode, omp) |
 | `tmux/` | `~/.config/tmux` | Opt-in, not stowed by default: `make tmux-on` / `make tmux-off` (herdr is the daily multiplexer) |
-| `cursor-themes/` `zed/` | not stowed | Reference copies |
+| `zed/` | not stowed | Reference copies |
 | `corne-keymap/` | not stowed | Corne keyboard layout for Vial, cheat sheet and build script, see [corne-keymap/README.md](corne-keymap/README.md) |
 
 ## AI harness config (one source of truth)
@@ -83,8 +83,7 @@ harness reads it through symlinks committed to this repo:
 ```
 ~/.claude/CLAUDE.md ─┐
 ~/.codex/AGENTS.md ──┤
-~/.cursor/AGENTS.md ─┼──> agents/.agents/AGENTS.md
-~/.config/opencode/AGENTS.md ─┤
+~/.config/opencode/AGENTS.md ─┼──> agents/.agents/AGENTS.md
 ~/.pi/agent/AGENTS.md ────────┘
 ```
 
@@ -92,8 +91,8 @@ harness reads it through symlinks committed to this repo:
   opencode read `~/.agents/skills` natively; `make skills` links them into
   claude/codex/hermes. Installing a new skill (e.g. `npx skills add ...`) writes
   through `~/.agents` straight into the repo - commit it.
-- **Subagents**: `agents/.agents/subagents/` is shared by Claude Code and
-  Cursor (same format). opencode agents live in
+- **Subagents**: `agents/.agents/subagents/` holds Claude Code subagents.
+  opencode agents live in
   `opencode/.config/opencode/agent/` (different frontmatter schema).
 - **Per-project instructions** belong in each project's own `AGENTS.md`, not
   here - every harness picks those up natively.
